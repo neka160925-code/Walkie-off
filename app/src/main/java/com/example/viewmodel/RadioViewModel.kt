@@ -72,6 +72,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectToPeerByIp(rawIp: String) = controller.connectToPeerByIp(rawIp)
 
+    fun setTurboWifiDirectEnabled(enabled: Boolean) = controller.setTurboWifiDirectEnabled(enabled)
+
+    fun connectWifiDirectPeer(deviceAddress: String) = controller.connectWifiDirectPeer(deviceAddress)
+
     fun selectChatTarget(target: ChatTarget) = controller.selectChatTarget(target)
 
     fun selectPeerForPrivateChat(peer: ConnectedPeer) = controller.selectPeerForPrivateChat(peer)

@@ -25,8 +25,12 @@ object PacketFrameCodec {
     private const val MAX_AUDIO_BYTES = 4 * 1024 * 1024
 
     fun writeJsonFrame(output: OutputStream, json: JSONObject) {
-        val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
         val dos = DataOutputStream(BufferedOutputStream(output))
+        writeJsonFrame(dos, json)
+    }
+
+    fun writeJsonFrame(dos: DataOutputStream, json: JSONObject) {
+        val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
         dos.writeByte(FRAME_JSON.toInt())
         dos.writeInt(bytes.size)
         dos.write(bytes)
@@ -34,9 +38,13 @@ object PacketFrameCodec {
     }
 
     fun writeVoiceFrame(output: OutputStream, metaJson: JSONObject, audioFile: File) {
+        val dos = DataOutputStream(BufferedOutputStream(output))
+        writeVoiceFrame(dos, metaJson, audioFile)
+    }
+
+    fun writeVoiceFrame(dos: DataOutputStream, metaJson: JSONObject, audioFile: File) {
         val metaBytes = metaJson.toString().toByteArray(StandardCharsets.UTF_8)
         val audioBytes = audioFile.readBytes()
-        val dos = DataOutputStream(BufferedOutputStream(output))
         dos.writeByte(FRAME_VOICE.toInt())
         dos.writeInt(metaBytes.size)
         dos.write(metaBytes)
@@ -47,6 +55,10 @@ object PacketFrameCodec {
 
     fun readFrame(input: InputStream, voiceClipsDir: File): DecodedSocketPacket? {
         val dis = DataInputStream(BufferedInputStream(input))
+        return readFrame(dis, voiceClipsDir)
+    }
+
+    fun readFrame(dis: DataInputStream, voiceClipsDir: File): DecodedSocketPacket? {
         val frameType = dis.readByte()
         val jsonLen = dis.readInt()
         if (jsonLen <= 0 || jsonLen > MAX_JSON_BYTES) return null

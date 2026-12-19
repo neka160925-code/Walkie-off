@@ -100,6 +100,13 @@ data class SharedMapPin(
     val hopCount: Int = 0
 )
 
+data class WifiDirectPeerInfo(
+    val deviceName: String,
+    val deviceAddress: String,
+    val isConnected: Boolean = false,
+    val isInvited: Boolean = false
+)
+
 data class ConnectedPeer(
     val endpointId: String,
     val nodeId: String,
@@ -192,6 +199,10 @@ data class RadioUiState(
     val engineNearbyActive: Boolean = false,
     val engineLanNsdActive: Boolean = false,
     val engineWifiAwareActive: Boolean = false,
+    val turboWifiDirectEnabled: Boolean = false,
+    val turboWifiDirectConnected: Boolean = false,
+    val turboWifiDirectStatus: String? = null,
+    val wifiDirectPeers: List<WifiDirectPeerInfo> = emptyList(),
     val localIpAddress: String? = null,
     val isConnectingManualIp: Boolean = false,
     val isServiceRunning: Boolean = false,

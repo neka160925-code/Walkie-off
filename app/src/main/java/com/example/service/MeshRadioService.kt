@@ -27,13 +27,14 @@ class MeshRadioService : Service() {
     private var notificationObserverJob: Job? = null
     private var explicitStopRequested = false
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         RadioNotificationHelper.ensureChannels(this)
-        acquireMulticastLock()
+        acquireWifiAndMulticastLocks()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -42,7 +43,7 @@ class MeshRadioService : Service() {
         if (intent?.action == ACTION_STOP_RADIO) {
             explicitStopRequested = true
             notificationObserverJob?.cancel()
-            releaseMulticastLock()
+            releaseWifiAndMulticastLocks()
             controller.onServiceStoppedExplicitly()
             releaseNearbyConnectionsClient()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -51,7 +52,7 @@ class MeshRadioService : Service() {
         }
 
         explicitStopRequested = false
-        acquireMulticastLock()
+        acquireWifiAndMulticastLocks()
         controller.refreshLocalIpAddress()
         startForegroundSafely(controller)
         controller.onServiceStarted()
@@ -71,7 +72,7 @@ class MeshRadioService : Service() {
 
     override fun onDestroy() {
         notificationObserverJob?.cancel()
-        releaseMulticastLock()
+        releaseWifiAndMulticastLocks()
         val controller = RadioRuntimeController.getInstance(applicationContext)
         controller.onServiceDestroyed(explicitStop = explicitStopRequested)
         // Guarantee Nearby.getConnectionsClient stops advertising/discovery so Android restores original Bluetooth name immediately
@@ -90,23 +91,58 @@ class MeshRadioService : Service() {
             .onFailure { Log.w(TAG, "Error en Nearby stopAllEndpoints(): ${it.message}") }
     }
 
-    private fun acquireMulticastLock() {
+    private fun acquireWifiAndMulticastLocks() {
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+
+        // 1. Keep Wi-Fi radio awake in low-latency / high-performance mode so background LAN sockets never drop
         runCatching {
-            if (multicastLock?.isHeld == true) return
-            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-            val lock = multicastLock ?: wifiManager.createMulticastLock("voxmesh_nsd_lock").apply {
-                setReferenceCounted(true)
+            if (wifiLock?.isHeld != true) {
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val lock = wifiLock ?: wifiManager.createWifiLock(lockMode, "voxmesh_wifi_lock").apply {
+                    setReferenceCounted(false)
+                }
+                wifiLock = lock
+                if (!lock.isHeld) {
+                    lock.acquire()
+                }
             }
-            multicastLock = lock
-            if (!lock.isHeld) {
-                lock.acquire()
+        }.onFailure { e ->
+            Log.w(TAG, "No se pudo adquirir WifiManager.WifiLock: ${e.message}")
+        }
+
+        // 2. Keep multicast packets flowing for NsdManager / mDNS discovery
+        runCatching {
+            if (multicastLock?.isHeld != true) {
+                val lock = multicastLock ?: wifiManager.createMulticastLock("voxmesh_nsd_lock").apply {
+                    setReferenceCounted(true)
+                }
+                multicastLock = lock
+                if (!lock.isHeld) {
+                    lock.acquire()
+                }
             }
         }.onFailure { e ->
             Log.w(TAG, "No se pudo adquirir WifiManager.MulticastLock: ${e.message}")
         }
     }
 
-    private fun releaseMulticastLock() {
+    private fun releaseWifiAndMulticastLocks() {
+        runCatching {
+            wifiLock?.let { lock ->
+                if (lock.isHeld) {
+                    lock.release()
+                }
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Error liberando WifiManager.WifiLock: ${e.message}")
+        }
+        wifiLock = null
+
         runCatching {
             multicastLock?.let { lock ->
                 while (lock.isHeld) {
@@ -124,7 +160,8 @@ class MeshRadioService : Service() {
         val enginesSummary = buildEnginesSummary(
             nearby = state.engineNearbyActive || true,
             lan = state.engineLanNsdActive,
-            aware = state.engineWifiAwareActive
+            aware = state.engineWifiAwareActive,
+            turboDirect = state.turboWifiDirectEnabled
         )
         val notification = RadioNotificationHelper.buildPersistentServiceNotification(
             context = this,
@@ -160,7 +197,8 @@ class MeshRadioService : Service() {
                         buildEnginesSummary(
                             nearby = state.engineNearbyActive,
                             lan = state.engineLanNsdActive,
-                            aware = state.engineWifiAwareActive
+                            aware = state.engineWifiAwareActive,
+                            turboDirect = state.turboWifiDirectEnabled
                         )
                     )
                 }
@@ -189,7 +227,8 @@ class MeshRadioService : Service() {
             enginesSummary = buildEnginesSummary(
                 nearby = state.engineNearbyActive,
                 lan = state.engineLanNsdActive,
-                aware = state.engineWifiAwareActive
+                aware = state.engineWifiAwareActive,
+                turboDirect = state.turboWifiDirectEnabled
             )
         )
         runCatching {
@@ -198,11 +237,17 @@ class MeshRadioService : Service() {
         }
     }
 
-    private fun buildEnginesSummary(nearby: Boolean, lan: Boolean, aware: Boolean): String {
+    private fun buildEnginesSummary(
+        nearby: Boolean,
+        lan: Boolean,
+        aware: Boolean,
+        turboDirect: Boolean
+    ): String {
         val active = buildList {
             if (nearby) add("Mesh BT")
             if (lan) add("Wi-Fi LAN")
             if (aware) add("Wi-Fi Aware")
+            if (turboDirect) add("Wi-Fi Direct")
         }
         return active.joinToString(" • ")
     }

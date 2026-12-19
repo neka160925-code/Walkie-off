@@ -48,7 +48,11 @@ class RadioRuntimeController private constructor(private val appContext: Context
     private val preferencesRepo = UserPreferencesRepository(appContext)
     private val historyStore = LocalHistoryStore(appContext)
     private val meshManager = NearbyMeshManager(appContext, historyStore.voiceClipsDir)
-    private val audioEngine = RadioAudioEngine(appContext, historyStore.voiceClipsDir)
+    private val audioEngine = RadioAudioEngine(
+        context = appContext,
+        voiceClipsDir = historyStore.voiceClipsDir,
+        onExternalAudioInterrupt = { handleExternalAudioInterrupt() }
+    )
     private val sensorLocationEngine = TacticalSensorLocationEngine(appContext)
 
     private val _uiState = MutableStateFlow(RadioUiState())
@@ -232,6 +236,30 @@ class RadioRuntimeController private constructor(private val appContext: Context
         }
 
         scope.launch {
+            meshManager.isTurboWifiDirectEnabled.collect { enabled ->
+                _uiState.update { it.copy(turboWifiDirectEnabled = enabled) }
+            }
+        }
+
+        scope.launch {
+            meshManager.isTurboWifiDirectConnected.collect { connected ->
+                _uiState.update { it.copy(turboWifiDirectConnected = connected) }
+            }
+        }
+
+        scope.launch {
+            meshManager.wifiDirectPeers.collect { directPeers ->
+                _uiState.update { it.copy(wifiDirectPeers = directPeers) }
+            }
+        }
+
+        scope.launch {
+            meshManager.wifiDirectStatusText.collect { status ->
+                _uiState.update { it.copy(turboWifiDirectStatus = status) }
+            }
+        }
+
+        scope.launch {
             audioEngine.waveformSamples.collect { samples ->
                 _uiState.update { it.copy(waveformSamples = samples) }
             }
@@ -295,10 +323,46 @@ class RadioRuntimeController private constructor(private val appContext: Context
             refreshPermissionsState()
             startForegroundHardwareMonitor()
         } else {
+            // Immediately release PTT microphone if Activity loses foreground (e.g., incoming call screen)
+            if (_uiState.value.isTransmitting) {
+                activePttMessageId = null
+                audioEngine.abortRecording()
+                _uiState.update { state ->
+                    state.copy(
+                        isTransmitting = false,
+                        connectionStatus = computeConnectionStatus(
+                            permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
+                            isTransmitting = false,
+                            isReceiving = state.activeReceiverName != null,
+                            peersCount = state.connectedPeers.size,
+                            isRadioActive = meshManager.isRadioActive.value
+                        )
+                    )
+                }
+            }
             // Save battery on magnetic compass & hardware polling when UI is closed; keep radio & GPS presence alive in service
             sensorLocationEngine.stopCompassSensor()
             hardwareMonitorJob?.cancel()
             hardwareMonitorJob = null
+        }
+    }
+
+    private fun handleExternalAudioInterrupt() {
+        activePttMessageId = null
+        sensorLocationEngine.stopBeaconFlashAndVibration()
+        _uiState.update { state ->
+            state.copy(
+                isTransmitting = false,
+                activeReceiverName = null,
+                incomingBeacon = null,
+                connectionStatus = computeConnectionStatus(
+                    permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
+                    isTransmitting = false,
+                    isReceiving = false,
+                    peersCount = state.connectedPeers.size,
+                    isRadioActive = meshManager.isRadioActive.value
+                )
+            )
         }
     }
 
@@ -391,6 +455,10 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 engineNearbyActive = false,
                 engineLanNsdActive = false,
                 engineWifiAwareActive = false,
+                turboWifiDirectEnabled = false,
+                turboWifiDirectConnected = false,
+                turboWifiDirectStatus = null,
+                wifiDirectPeers = emptyList(),
                 connectedPeers = emptyList(),
                 connectionStatus = ConnectionStatus.OFFLINE
             )
@@ -467,6 +535,31 @@ class RadioRuntimeController private constructor(private val appContext: Context
     fun refreshLocalIpAddress() {
         val ip = meshManager.refreshLocalIpAddress()
         _uiState.update { it.copy(localIpAddress = ip) }
+    }
+
+    fun setTurboWifiDirectEnabled(enabled: Boolean) {
+        if (enabled) {
+            if (!PermissionHelper.hasCoreRadioPermissions(appContext)) {
+                showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_perms_notice))
+                return
+            }
+            if (!_uiState.value.isServiceRunning) {
+                MeshRadioService.start(appContext)
+            }
+            ensureMeshEnginesRunning(forceRestart = false)
+            val started = meshManager.setTurboWifiDirectEnabled(true)
+            if (started) {
+                showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_enabled_notice))
+            }
+        } else {
+            meshManager.setTurboWifiDirectEnabled(false)
+            showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_disabled_notice))
+        }
+    }
+
+    fun connectWifiDirectPeer(deviceAddress: String) {
+        if (deviceAddress.isBlank()) return
+        meshManager.connectWifiDirectPeer(deviceAddress)
     }
 
     fun connectToPeerByIp(rawIp: String) {
@@ -961,6 +1054,10 @@ class RadioRuntimeController private constructor(private val appContext: Context
             showTransientNotice(appContext.getString(R.string.ptt_no_permission_label).replace("\n", " "))
             return false
         }
+        if (audioEngine.isExternalCallOrVoipActive()) {
+            showTransientNotice(appContext.getString(R.string.error_audio_busy_in_call))
+            return false
+        }
         if (state.isTransmitting) return true
 
         val messageId = UUID.randomUUID().toString()
@@ -1089,7 +1186,11 @@ class RadioRuntimeController private constructor(private val appContext: Context
     fun togglePlayVoiceMessage(message: RadioMessage) {
         val path = message.audioFilePath ?: return
         if (_uiState.value.isTransmitting) return
-        audioEngine.playVoiceClip(message.messageId, path)
+        if (audioEngine.isExternalCallOrVoipActive()) {
+            showTransientNotice(appContext.getString(R.string.error_audio_busy_in_call))
+            return
+        }
+        audioEngine.playVoiceClip(message.messageId, path, isAutoPlay = false)
     }
 
     fun dismissNotice() {
@@ -1097,6 +1198,13 @@ class RadioRuntimeController private constructor(private val appContext: Context
     }
 
     private fun handleIncomingLocateBeacon(senderName: String, flashEnabled: Boolean) {
+        if (audioEngine.isExternalCallOrVoipActive()) {
+            // Avoid interrupting phone/WhatsApp call audio with siren; still notify cleanly
+            if (!isUiForeground) {
+                RadioNotificationHelper.showIncomingBeaconNotification(appContext, senderName)
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 incomingBeacon = IncomingBeaconState(
@@ -1126,6 +1234,11 @@ class RadioRuntimeController private constructor(private val appContext: Context
             RadioNotificationHelper.showIncomingMessageNotification(appContext, message)
         }
 
+        // Automatically pause radio audio & auto-play while user is in a cellular or WhatsApp call
+        if (audioEngine.isExternalCallOrVoipActive()) {
+            return
+        }
+
         val liveAutoPlay = _uiState.value.liveRadioAutoPlay
         when (message.type) {
             MessageType.VOICE -> {
@@ -1137,7 +1250,11 @@ class RadioRuntimeController private constructor(private val appContext: Context
                             connectionStatus = ConnectionStatus.RECEIVING
                         )
                     }
-                    audioEngine.playVoiceClip(message.messageId, message.audioFilePath) {
+                    audioEngine.playVoiceClip(
+                        messageId = message.messageId,
+                        filePath = message.audioFilePath,
+                        isAutoPlay = true
+                    ) {
                         _uiState.update { it.copy(activeReceiverName = null) }
                     }
                 }

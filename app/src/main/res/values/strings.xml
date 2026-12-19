@@ -95,6 +95,7 @@
     <!-- Retroalimentación / Errores -->
     <string name="error_recording_too_short">Mantén presionado el botón para grabar voz.</string>
     <string name="error_recording_failed">No se pudo iniciar el micrófono.</string>
+    <string name="error_audio_busy_in_call">Llamada en curso: audio de radio pausado automáticamente.</string>
     <string name="error_playback_failed">No se pudo reproducir el audio.</string>
     <string name="sent_no_peers_notice">Grabado localmente (sin radios conectados aún).</string>
 
@@ -207,4 +208,16 @@
     <string name="manual_ip_invalid_notice">IP inválida. Usa el formato ej. 192.168.1.74</string>
     <string name="manual_ip_self_notice">Esa es la IP de este mismo teléfono.</string>
     <string name="manual_ip_unreachable_notice">No se encontró VoxMesh en %1$s:%2$d. Verifica la red y la IP.</string>
+
+    <!-- Turbo Alcance (Wi-Fi Direct 150m) -->
+    <string name="turbo_wifi_direct_title">📡 Turbo Alcance (Wi-Fi Direct 150m)</string>
+    <string name="turbo_wifi_direct_subtitle_off">Apagado para ahorrar batería. Enlace directo hasta 150m sin router.</string>
+    <string name="turbo_wifi_direct_subtitle_searching">Buscando radios Wi-Fi Direct cercanos (hasta 150m)…</string>
+    <string name="turbo_wifi_direct_connect_action">Conectar</string>
+    <string name="turbo_wifi_direct_connected_badge">Enlazado</string>
+    <string name="turbo_wifi_direct_invited_badge">Invitado…</string>
+    <string name="turbo_wifi_direct_no_peers">Activa Turbo Alcance en el otro teléfono para verlo aquí.</string>
+    <string name="turbo_wifi_direct_enabled_notice">📡 Turbo Alcance (Wi-Fi Direct 150m) activado</string>
+    <string name="turbo_wifi_direct_disabled_notice">Turbo Alcance apagado (antena Wi-Fi liberada)</string>
+    <string name="turbo_wifi_direct_perms_notice">Concede permisos de Wi-Fi cercano y Ubicación para activar Turbo Alcance.</string>
 </resources>

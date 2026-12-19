@@ -300,6 +300,8 @@ fun RadioLinkScreen(
                                 engineNearbyActive = uiState.engineNearbyActive,
                                 engineLanNsdActive = uiState.engineLanNsdActive,
                                 engineWifiAwareActive = uiState.engineWifiAwareActive,
+                                turboWifiDirectEnabled = uiState.turboWifiDirectEnabled,
+                                turboWifiDirectConnected = uiState.turboWifiDirectConnected,
                                 isBluetoothEnabled = uiState.isBluetoothEnabled,
                                 isWifiEnabled = uiState.isWifiEnabled,
                                 isLocationServiceEnabled = uiState.isLocationServiceEnabled,
@@ -415,6 +417,8 @@ fun RadioLinkScreen(
                         engineNearbyActive = uiState.engineNearbyActive,
                         engineLanNsdActive = uiState.engineLanNsdActive,
                         engineWifiAwareActive = uiState.engineWifiAwareActive,
+                        turboWifiDirectEnabled = uiState.turboWifiDirectEnabled,
+                        turboWifiDirectConnected = uiState.turboWifiDirectConnected,
                         isBluetoothEnabled = uiState.isBluetoothEnabled,
                         isWifiEnabled = uiState.isWifiEnabled,
                         isLocationServiceEnabled = uiState.isLocationServiceEnabled,
@@ -580,11 +584,17 @@ fun RadioLinkScreen(
             activeChatTarget = uiState.activeChatTarget,
             localIpAddress = uiState.localIpAddress,
             isConnectingManualIp = uiState.isConnectingManualIp,
+            turboWifiDirectEnabled = uiState.turboWifiDirectEnabled,
+            turboWifiDirectConnected = uiState.turboWifiDirectConnected,
+            turboWifiDirectStatus = uiState.turboWifiDirectStatus,
+            wifiDirectPeers = uiState.wifiDirectPeers,
             onDismiss = { showPeersSheet = false },
             onSelectChannelBroadcast = { viewModel.selectChatTarget(ChatTarget.ChannelBroadcast) },
             onSelectPeerForPrivateChat = viewModel::selectPeerForPrivateChat,
             onReconnectClick = viewModel::reconnectRadio,
-            onConnectByIp = viewModel::connectToPeerByIp
+            onConnectByIp = viewModel::connectToPeerByIp,
+            onToggleTurboWifiDirect = viewModel::setTurboWifiDirectEnabled,
+            onConnectWifiDirectPeer = viewModel::connectWifiDirectPeer
         )
     }
 

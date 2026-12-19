@@ -70,6 +70,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.model.ChatTarget
 import com.example.model.ConnectedPeer
+import com.example.model.WifiDirectPeerInfo
 import com.example.update.ReleaseInfo
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberCyanContainer
@@ -161,11 +162,17 @@ fun ConnectedPeersBottomSheet(
     activeChatTarget: ChatTarget,
     localIpAddress: String?,
     isConnectingManualIp: Boolean,
+    turboWifiDirectEnabled: Boolean,
+    turboWifiDirectConnected: Boolean,
+    turboWifiDirectStatus: String?,
+    wifiDirectPeers: List<WifiDirectPeerInfo>,
     onDismiss: () -> Unit,
     onSelectChannelBroadcast: () -> Unit,
     onSelectPeerForPrivateChat: (ConnectedPeer) -> Unit,
     onReconnectClick: () -> Unit,
-    onConnectByIp: (String) -> Unit
+    onConnectByIp: (String) -> Unit,
+    onToggleTurboWifiDirect: (Boolean) -> Unit,
+    onConnectWifiDirectPeer: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showConnectByIpDialog by remember { mutableStateOf(false) }
@@ -176,298 +183,212 @@ fun ConnectedPeersBottomSheet(
         containerColor = PitchSurface,
         contentColor = TextPrimary
     ) {
-        Column(
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.peers_sheet_title, selectedChannel),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.mesh_relay_active),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NeonEmerald
-                    )
-                }
-                OutlinedButton(
-                    onClick = onReconnectClick,
-                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.6f)),
-                    modifier = Modifier.testTag("reconnect_radio_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = null,
-                        tint = CyberCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Reescanear",
-                        color = CyberCyan,
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Local IP Display + Direct Manual TCP 45455 Connection Card
-            Surface(
-                color = PitchBlack,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("local_ip_connection_card")
-            ) {
+            item(key = "peers_sheet_header") {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Router,
-                            contentDescription = null,
-                            tint = CyberCyan,
-                            modifier = Modifier.size(22.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.peers_sheet_title, selectedChannel),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = TextPrimary
                         )
-                        Column {
-                            Text(
-                                text = stringResource(R.string.local_ip_card_label),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                            Text(
-                                text = localIpAddress ?: stringResource(R.string.local_ip_unavailable),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (localIpAddress != null) NeonEmerald else TextMuted,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.testTag("local_ip_value_text")
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.mesh_relay_active),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonEmerald
+                        )
                     }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Button(
-                        onClick = { showConnectByIpDialog = true },
-                        enabled = !isConnectingManualIp,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CyberCyan,
-                            contentColor = PitchBlack,
-                            disabledContainerColor = PitchSurfaceElevated,
-                            disabledContentColor = TextMuted
-                        ),
-                        shape = RoundedCornerShape(10.dp),
+                    OutlinedButton(
+                        onClick = onReconnectClick,
+                        border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .height(48.dp)
-                            .testTag("connect_by_ip_button")
+                            .testTag("reconnect_radio_button")
                     ) {
-                        if (isConnectingManualIp) {
-                            CircularProgressIndicator(
-                                color = CyberCyan,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = CyberCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.connect_by_ip_button),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "Reescanear",
+                            color = CyberCyan,
+                            style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Option to send to entire channel
-            val isChannelSelected = activeChatTarget is ChatTarget.ChannelBroadcast
-            Surface(
-                onClick = {
-                    onSelectChannelBroadcast()
-                    onDismiss()
-                },
-                color = if (isChannelSelected) NeonEmeraldContainer else PitchSurfaceElevated,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (isChannelSelected) NeonEmerald else PitchSurfaceBorder
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("select_channel_broadcast_item")
-            ) {
-                Row(
+            // Optional on-demand Turbo Alcance (Wi-Fi Direct 150m) Switch + Discovered Peers
+            item(key = "turbo_wifi_direct_card") {
+                Surface(
+                    color = if (turboWifiDirectEnabled) NeonEmeraldContainer.copy(alpha = 0.7f) else PitchBlack,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            turboWifiDirectConnected -> NeonEmerald
+                            turboWifiDirectEnabled -> CyberCyan
+                            else -> PitchSurfaceBorder
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Campaign,
-                            contentDescription = null,
-                            tint = NeonEmerald,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Todo el canal CH-$selectedChannel",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Difusión grupal + retransmisión Mesh automática",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        }
-                    }
-                    if (isChannelSelected) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = NeonEmerald,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (peers.isEmpty()) {
-                Surface(
-                    color = PitchBlack,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, PitchSurfaceBorder),
-                    modifier = Modifier.fillMaxWidth()
+                        .testTag("turbo_wifi_direct_card")
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Radar,
-                            contentDescription = null,
-                            tint = TacticalAmber,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.peers_empty_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.peers_empty_subtitle, selectedChannel),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(peers, key = { it.endpointId }) { peer ->
-                        val isDmActive = activeChatTarget is ChatTarget.PrivatePeer &&
-                            activeChatTarget.nodeId == peer.nodeId
-                        val signalText = when (peer.signalBars) {
-                            4 -> stringResource(R.string.signal_excellent)
-                            3 -> stringResource(R.string.signal_good)
-                            2 -> stringResource(R.string.signal_fair)
-                            else -> stringResource(R.string.signal_weak)
-                        }
-                        Surface(
-                            onClick = {
-                                onSelectPeerForPrivateChat(peer)
-                                onDismiss()
-                            },
-                            color = if (isDmActive) CyberCyanContainer else PitchSurfaceElevated,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isDmActive) CyberCyan else PitchSurfaceBorder
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("peer_sheet_item_${peer.nodeId}")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    SignalBarsMini(bars = peer.signalBars)
-                                    Column {
-                                        Text(
-                                            text = peer.callsign,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = TextPrimary
-                                        )
-                                        Text(
-                                            text = "$signalText • ${peer.rttMs} ms • ${if (peer.isHighBandwidth) "Wi-Fi Direct" else "Bluetooth"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextSecondary
-                                        )
-                                    }
+                                Icon(
+                                    imageVector = Icons.Rounded.WifiTethering,
+                                    contentDescription = null,
+                                    tint = if (turboWifiDirectEnabled) NeonEmerald else TextMuted,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.turbo_wifi_direct_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (turboWifiDirectEnabled) NeonEmerald else TextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (turboWifiDirectEnabled) {
+                                            turboWifiDirectStatus
+                                                ?: stringResource(R.string.turbo_wifi_direct_subtitle_searching)
+                                        } else {
+                                            stringResource(R.string.turbo_wifi_direct_subtitle_off)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (turboWifiDirectConnected) NeonEmerald else TextSecondary
+                                    )
                                 }
-                                Surface(
-                                    color = CyberCyanContainer,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.6f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lock,
-                                            contentDescription = null,
-                                            tint = CyberCyan,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            text = "Privado",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = CyberCyan
-                                        )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = turboWifiDirectEnabled,
+                                onCheckedChange = onToggleTurboWifiDirect,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = PitchBlack,
+                                    checkedTrackColor = NeonEmerald,
+                                    uncheckedThumbColor = TextSecondary,
+                                    uncheckedTrackColor = PitchSurfaceElevated
+                                ),
+                                modifier = Modifier.testTag("turbo_wifi_direct_switch")
+                            )
+                        }
+
+                        if (turboWifiDirectEnabled) {
+                            HorizontalDivider(color = PitchSurfaceBorder.copy(alpha = 0.7f))
+                            if (wifiDirectPeers.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.turbo_wifi_direct_no_peers),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    wifiDirectPeers.forEach { directPeer ->
+                                        Surface(
+                                            color = PitchSurfaceElevated,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (directPeer.isConnected) NeonEmerald else PitchSurfaceBorder
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = directPeer.deviceName,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = TextPrimary
+                                                    )
+                                                    Text(
+                                                        text = directPeer.deviceAddress,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TextMuted
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                when {
+                                                    directPeer.isConnected -> {
+                                                        Surface(
+                                                            color = NeonEmeraldContainer,
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            border = BorderStroke(1.dp, NeonEmerald)
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.turbo_wifi_direct_connected_badge),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = NeonEmerald,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    directPeer.isInvited -> {
+                                                        Text(
+                                                            text = stringResource(R.string.turbo_wifi_direct_invited_badge),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = TacticalAmber,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        Button(
+                                                            onClick = { onConnectWifiDirectPeer(directPeer.deviceAddress) },
+                                                            colors = ButtonDefaults.buttonColors(
+                                                                containerColor = CyberCyan,
+                                                                contentColor = PitchBlack
+                                                            ),
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier
+                                                                .height(48.dp)
+                                                                .testTag("wifi_direct_connect_${directPeer.deviceAddress}")
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.turbo_wifi_direct_connect_action),
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -476,7 +397,261 @@ fun ConnectedPeersBottomSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            // Local IP Display + Direct Manual TCP 45455 Connection Card
+            item(key = "local_ip_card") {
+                Surface(
+                    color = PitchBlack,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("local_ip_connection_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Router,
+                                contentDescription = null,
+                                tint = CyberCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.local_ip_card_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = localIpAddress ?: stringResource(R.string.local_ip_unavailable),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (localIpAddress != null) NeonEmerald else TextMuted,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("local_ip_value_text")
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Button(
+                            onClick = { showConnectByIpDialog = true },
+                            enabled = !isConnectingManualIp,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyberCyan,
+                                contentColor = PitchBlack,
+                                disabledContainerColor = PitchSurfaceElevated,
+                                disabledContentColor = TextMuted
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("connect_by_ip_button")
+                        ) {
+                            if (isConnectingManualIp) {
+                                CircularProgressIndicator(
+                                    color = CyberCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = stringResource(R.string.connect_by_ip_button),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Option to send to entire channel
+            item(key = "channel_broadcast_option") {
+                val isChannelSelected = activeChatTarget is ChatTarget.ChannelBroadcast
+                Surface(
+                    onClick = {
+                        onSelectChannelBroadcast()
+                        onDismiss()
+                    },
+                    color = if (isChannelSelected) NeonEmeraldContainer else PitchSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isChannelSelected) NeonEmerald else PitchSurfaceBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("select_channel_broadcast_item")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Campaign,
+                                contentDescription = null,
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Todo el canal CH-$selectedChannel",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Difusión grupal + retransmisión Mesh automática",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        if (isChannelSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (peers.isEmpty()) {
+                item(key = "peers_empty_state") {
+                    Surface(
+                        color = PitchBlack,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, PitchSurfaceBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Radar,
+                                contentDescription = null,
+                                tint = TacticalAmber,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = stringResource(R.string.peers_empty_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.peers_empty_subtitle, selectedChannel),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(peers, key = { it.endpointId }) { peer ->
+                    val isDmActive = activeChatTarget is ChatTarget.PrivatePeer &&
+                        activeChatTarget.nodeId == peer.nodeId
+                    val signalText = when (peer.signalBars) {
+                        4 -> stringResource(R.string.signal_excellent)
+                        3 -> stringResource(R.string.signal_good)
+                        2 -> stringResource(R.string.signal_fair)
+                        else -> stringResource(R.string.signal_weak)
+                    }
+                    Surface(
+                        onClick = {
+                            onSelectPeerForPrivateChat(peer)
+                            onDismiss()
+                        },
+                        color = if (isDmActive) CyberCyanContainer else PitchSurfaceElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDmActive) CyberCyan else PitchSurfaceBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("peer_sheet_item_${peer.nodeId}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                SignalBarsMini(bars = peer.signalBars)
+                                Column {
+                                    Text(
+                                        text = peer.callsign,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "$signalText • ${peer.rttMs} ms • ${if (peer.isHighBandwidth) "Wi-Fi Direct / LAN" else "Bluetooth"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = CyberCyanContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.6f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = CyberCyan,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Privado",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyberCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "peers_sheet_bottom_spacer") {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
         }
     }
 

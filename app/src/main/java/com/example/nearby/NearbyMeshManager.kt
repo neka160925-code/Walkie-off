@@ -10,6 +10,7 @@ import com.example.model.MessageType
 import com.example.model.QuickAlertType
 import com.example.model.RadioMessage
 import com.example.model.SharedMapPin
+import com.example.model.WifiDirectPeerInfo
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.BandwidthInfo
@@ -115,14 +116,50 @@ class NearbyMeshManager(
         }
     )
 
+    private val wifiDirectTransport = WifiDirectTransportManager(
+        context = context,
+        voiceClipsDir = voiceClipsDir,
+        presenceJsonProvider = { buildPresenceJson() },
+        onJsonPacketReceived = { transportId, json ->
+            scope.launch { handleBytesPacket(transportId, json.toString()) }
+        },
+        onVoicePacketReceived = { transportId, metaJson, audioFile ->
+            scope.launch { handleDirectSocketVoicePacket(transportId, metaJson, audioFile) }
+        },
+        onStatusNotice = { notice ->
+            scope.launch { _events.emit(MeshEvent.Error(notice)) }
+        }
+    )
+
     val isLanNsdActive: StateFlow<Boolean> = lanNsdTransport.isActive
     val isWifiAwareActive: StateFlow<Boolean> = wifiAwareTransport.isActive
+    val isTurboWifiDirectEnabled: StateFlow<Boolean> = wifiDirectTransport.isEnabled
+    val isTurboWifiDirectConnected: StateFlow<Boolean> = wifiDirectTransport.isGroupConnected
+    val wifiDirectPeers: StateFlow<List<WifiDirectPeerInfo>> = wifiDirectTransport.discoveredPeers
+    val wifiDirectStatusText: StateFlow<String?> = wifiDirectTransport.statusText
     val localIpAddress: StateFlow<String?> = lanNsdTransport.localIpAddress
 
     fun refreshLocalIpAddress(): String? = lanNsdTransport.refreshLocalIpAddress()
 
     suspend fun connectToManualIp(rawInput: String): ManualIpConnectResult =
         lanNsdTransport.connectToManualIp(rawInput)
+
+    fun setTurboWifiDirectEnabled(enabled: Boolean): Boolean {
+        return if (enabled) {
+            wifiDirectTransport.enableTurboRange(nodeId = localNodeId, channel = activeChannel)
+        } else {
+            wifiDirectTransport.disableTurboRange()
+            val removedAny = connectedMap.keys
+                .filter { it.startsWith("direct_") }
+                .fold(false) { acc, key -> (connectedMap.remove(key) != null) || acc }
+            if (removedAny) publishPeers()
+            false
+        }
+    }
+
+    fun connectWifiDirectPeer(deviceAddress: String) {
+        wifiDirectTransport.connectToPeer(deviceAddress)
+    }
 
     private val _events = MutableSharedFlow<MeshEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<MeshEvent> = _events.asSharedFlow()
@@ -152,7 +189,7 @@ class NearbyMeshManager(
     private var heartbeatJob: Job? = null
 
     fun startRadio(nodeId: String, callsign: String, channel: Int) {
-        stopRadio()
+        stopRadio(disableTurboDirect = false)
         val cleanCallsign = sanitizeReadableAlias(callsign, nodeId)
         localNodeId = nodeId
         localCallsign = cleanCallsign
@@ -191,6 +228,9 @@ class NearbyMeshManager(
         // Start optional local Wi-Fi LAN (NsdManager) and Wi-Fi Aware (NAN) engines
         lanNsdTransport.start(nodeId = nodeId, channel = channel)
         wifiAwareTransport.start(nodeId = nodeId, callsign = cleanCallsign, channel = channel)
+        if (wifiDirectTransport.isEnabled.value) {
+            wifiDirectTransport.updateActiveChannel(nodeId = nodeId, channel = channel)
+        }
 
         startHeartbeatLoop()
     }
@@ -227,13 +267,13 @@ class NearbyMeshManager(
         localZoneLabel = zoneLabel
         localGeoFix = geoFix
         if (broadcastNow && _isRadioActive.value) {
-            broadcastPresencePacket(connectedMap.keys.toList())
+            broadcastPresencePacket(nearbyEndpointsOnly())
         }
     }
 
     fun sendPingLocate(messageId: String, targetNodeId: String, flashEnabled: Boolean): Boolean {
         markMessageSeen(messageId)
-        val targets = connectedMap.keys.filterNot { it.startsWith("lan_") || it.startsWith("aware_") }
+        val targets = nearbyEndpointsOnly()
         if (targetNodeId.isBlank()) return false
 
         val json = JSONObject().apply {
@@ -251,7 +291,11 @@ class NearbyMeshManager(
         sendBytesToEndpoints(targets, json)
         lanNsdTransport.sendJsonToAll(json)
         wifiAwareTransport.sendJsonToAll(json)
-        return targets.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value
+        wifiDirectTransport.sendJsonToAll(json)
+        return targets.isNotEmpty() ||
+            lanNsdTransport.isActive.value ||
+            wifiAwareTransport.isActive.value ||
+            wifiDirectTransport.isGroupConnected.value
     }
 
     fun sendMapPin(pin: SharedMapPin): Boolean {
@@ -276,7 +320,8 @@ class NearbyMeshManager(
         sendBytesToEndpoints(targets, json)
         lanNsdTransport.sendJsonToAll(json)
         wifiAwareTransport.sendJsonToAll(json)
-        return targets.isNotEmpty() || connectedMap.isNotEmpty()
+        wifiDirectTransport.sendJsonToAll(json)
+        return targets.isNotEmpty() || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
     }
 
     private fun buildPresenceJson(): JSONObject {
@@ -307,15 +352,19 @@ class NearbyMeshManager(
         }
         lanNsdTransport.sendJsonToAll(json)
         wifiAwareTransport.sendJsonToAll(json)
+        wifiDirectTransport.sendJsonToAll(json)
     }
 
-    fun stopRadio() {
+    fun stopRadio(disableTurboDirect: Boolean = true) {
         heartbeatJob?.cancel()
         heartbeatJob = null
         retryJobs.values.forEach { it.cancel() }
         retryJobs.clear()
         lanNsdTransport.stop()
         wifiAwareTransport.stop()
+        if (disableTurboDirect) {
+            wifiDirectTransport.disableTurboRange()
+        }
         releaseNearbyClientResources()
         connectedMap.clear()
         pendingEndpoints.clear()
@@ -362,7 +411,8 @@ class NearbyMeshManager(
         sendBytesToEndpoints(targets, json)
         lanNsdTransport.sendJsonToAll(json)
         wifiAwareTransport.sendJsonToAll(json)
-        return targets.isNotEmpty() || connectedMap.isNotEmpty()
+        wifiDirectTransport.sendJsonToAll(json)
+        return targets.isNotEmpty() || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
     }
 
     fun sendQuickAlert(message: RadioMessage): Boolean {
@@ -386,7 +436,8 @@ class NearbyMeshManager(
         sendBytesToEndpoints(targets, json)
         lanNsdTransport.sendJsonToAll(json)
         wifiAwareTransport.sendJsonToAll(json)
-        return targets.isNotEmpty() || connectedMap.isNotEmpty()
+        wifiDirectTransport.sendJsonToAll(json)
+        return targets.isNotEmpty() || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
     }
 
     fun sendVoiceFile(message: RadioMessage, audioFile: File): Boolean {
@@ -409,6 +460,7 @@ class NearbyMeshManager(
         }
         lanNsdTransport.sendVoiceToAll(socketMeta, audioFile)
         wifiAwareTransport.sendVoiceToAll(socketMeta, audioFile)
+        wifiDirectTransport.sendVoiceToAll(socketMeta, audioFile)
 
         val nearbySent = if (targets.isNotEmpty()) {
             sendVoiceToEndpoints(
@@ -428,7 +480,7 @@ class NearbyMeshManager(
         } else {
             false
         }
-        return nearbySent || connectedMap.isNotEmpty()
+        return nearbySent || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
     }
 
     private fun sendVoiceToEndpoints(
@@ -721,12 +773,14 @@ class NearbyMeshManager(
             }
 
             PACKET_PING -> {
-                val sentAt = obj.optLong("sentAt", System.currentTimeMillis())
-                val pong = JSONObject().apply {
-                    put("packetType", PACKET_PONG)
-                    put("sentAt", sentAt)
+                if (!isDirectSocketTransportId(fromEndpointId)) {
+                    val sentAt = obj.optLong("sentAt", System.currentTimeMillis())
+                    val pong = JSONObject().apply {
+                        put("packetType", PACKET_PONG)
+                        put("sentAt", sentAt)
+                    }
+                    sendBytesToEndpoints(listOf(fromEndpointId), pong)
                 }
-                sendBytesToEndpoints(listOf(fromEndpointId), pong)
             }
 
             PACKET_PONG -> {
@@ -815,7 +869,7 @@ class NearbyMeshManager(
 
         // Relay once across all transports in Mesh
         val otherNearby = nearbyEndpointsOnly().filter { it != fromEndpointId }
-        if (ttl > 0 && (otherNearby.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value)) {
+        if (ttl > 0 && (otherNearby.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value || wifiDirectTransport.isGroupConnected.value)) {
             val relayObj = JSONObject(obj.toString()).apply {
                 put("hops", hops + 1)
                 put("ttl", ttl - 1)
@@ -825,6 +879,7 @@ class NearbyMeshManager(
             }
             lanNsdTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
             wifiAwareTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiDirectTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
             if (otherNearby.isNotEmpty()) {
                 _events.emit(MeshEvent.MessageRelayed(pinId, hops + 1))
             }
@@ -863,14 +918,19 @@ class NearbyMeshManager(
         if (channel != activeChannel) return
 
         // Relay once via Mesh if intermediate node
-        val otherNeighbors = connectedMap.keys.filter { it != fromEndpointId }
-        if (ttl > 0 && otherNeighbors.isNotEmpty() && targetId != localNodeId) {
+        val otherNearby = nearbyEndpointsOnly().filter { it != fromEndpointId }
+        if (ttl > 0 && targetId != localNodeId && (otherNearby.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value || wifiDirectTransport.isGroupConnected.value)) {
             val relayObj = JSONObject(obj.toString()).apply {
                 put("hops", hops + 1)
                 put("ttl", ttl - 1)
             }
-            sendBytesToEndpoints(otherNeighbors, relayObj)
-            _events.emit(MeshEvent.MessageRelayed(messageId, hops + 1))
+            if (otherNearby.isNotEmpty()) {
+                sendBytesToEndpoints(otherNearby, relayObj)
+                _events.emit(MeshEvent.MessageRelayed(messageId, hops + 1))
+            }
+            lanNsdTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiAwareTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiDirectTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
         }
 
         if (targetId == localNodeId && senderId != localNodeId) {
@@ -910,7 +970,7 @@ class NearbyMeshManager(
 
         // Relay once to other connected neighbors across all transports if TTL allows
         val otherNearby = nearbyEndpointsOnly().filter { it != fromEndpointId }
-        if (ttl > 0 && (otherNearby.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value)) {
+        if (ttl > 0 && (otherNearby.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value || wifiDirectTransport.isGroupConnected.value)) {
             val relayObj = JSONObject(obj.toString()).apply {
                 put("hops", hops + 1)
                 put("ttl", ttl - 1)
@@ -920,6 +980,7 @@ class NearbyMeshManager(
             }
             lanNsdTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
             wifiAwareTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiDirectTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
             if (otherNearby.isNotEmpty()) {
                 _events.emit(MeshEvent.MessageRelayed(messageId, hops + 1))
             }
@@ -986,6 +1047,7 @@ class NearbyMeshManager(
             }
             lanNsdTransport.sendVoiceToAll(relayMeta, savedFile, excludeTransportId = meta.fromEndpointId)
             wifiAwareTransport.sendVoiceToAll(relayMeta, savedFile, excludeTransportId = meta.fromEndpointId)
+            wifiDirectTransport.sendVoiceToAll(relayMeta, savedFile, excludeTransportId = meta.fromEndpointId)
 
             if (otherNearby.isNotEmpty()) {
                 val relayed = sendVoiceToEndpoints(
@@ -1067,6 +1129,7 @@ class NearbyMeshManager(
             }
             lanNsdTransport.sendVoiceToAll(relayMeta, savedFile, excludeTransportId = fromTransportId)
             wifiAwareTransport.sendVoiceToAll(relayMeta, savedFile, excludeTransportId = fromTransportId)
+            wifiDirectTransport.sendVoiceToAll(relayMeta, savedFile, excludeTransportId = fromTransportId)
         }
 
         deliverLocalVoiceMessage(
@@ -1174,6 +1237,7 @@ class NearbyMeshManager(
         }
         lanNsdTransport.sendJsonToAll(ackJson)
         wifiAwareTransport.sendJsonToAll(ackJson)
+        wifiDirectTransport.sendJsonToAll(ackJson)
     }
 
     private suspend fun handleAckPacket(fromEndpointId: String, obj: JSONObject) {
@@ -1192,13 +1256,18 @@ class NearbyMeshManager(
         }
 
         // Relay ACK back through the Mesh so the original sender receives ✓✓
-        val otherNeighbors = connectedMap.keys.filter { it != fromEndpointId }
-        if (ttl > 0 && otherNeighbors.isNotEmpty()) {
+        val otherNearby = nearbyEndpointsOnly().filter { it != fromEndpointId }
+        if (ttl > 0 && (otherNearby.isNotEmpty() || lanNsdTransport.isActive.value || wifiAwareTransport.isActive.value || wifiDirectTransport.isGroupConnected.value)) {
             val relayAck = JSONObject(obj.toString()).apply {
                 put("hops", hops + 1)
                 put("ttl", ttl - 1)
             }
-            sendBytesToEndpoints(otherNeighbors, relayAck)
+            if (otherNearby.isNotEmpty()) {
+                sendBytesToEndpoints(otherNearby, relayAck)
+            }
+            lanNsdTransport.sendJsonToAll(relayAck, excludeTransportId = fromEndpointId)
+            wifiAwareTransport.sendJsonToAll(relayAck, excludeTransportId = fromEndpointId)
+            wifiDirectTransport.sendJsonToAll(relayAck, excludeTransportId = fromEndpointId)
         }
     }
 
@@ -1220,8 +1289,11 @@ class NearbyMeshManager(
         }
     }
 
+    private fun isDirectSocketTransportId(endpointId: String): Boolean =
+        endpointId.startsWith("lan_") || endpointId.startsWith("aware_") || endpointId.startsWith("direct_")
+
     private fun nearbyEndpointsOnly(): List<String> =
-        connectedMap.keys.filterNot { it.startsWith("lan_") || it.startsWith("aware_") }
+        connectedMap.keys.filterNot { isDirectSocketTransportId(it) }
 
     private fun sendBytesToEndpoints(endpoints: List<String>, json: JSONObject) {
         if (endpoints.isEmpty()) return
