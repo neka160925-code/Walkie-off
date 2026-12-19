@@ -124,7 +124,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
+  implementation(libs.play.services.location)
   implementation(libs.play.services.nearby)
   implementation("org.osmdroid:osmdroid-android:6.1.20")
   // implementation(libs.retrofit)

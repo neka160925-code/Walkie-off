@@ -20,6 +20,13 @@ import android.os.VibratorManager
 import android.util.Log
 import com.example.model.GeoFix
 import com.example.permissions.PermissionHelper
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,9 +47,12 @@ data class BearingDistanceResult(
 class TacticalSensorLocationEngine(private val context: Context) {
 
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private val fusedLocationClient: FusedLocationProviderClient =
+        LocationServices.getFusedLocationProviderClient(context)
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var currentLocationTokenSource: CancellationTokenSource? = null
 
     private val _localGeoFix = MutableStateFlow<GeoFix?>(null)
     val localGeoFix: StateFlow<GeoFix?> = _localGeoFix.asStateFlow()
@@ -72,39 +82,109 @@ class TacticalSensorLocationEngine(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun startGpsSatelliteUpdates() {
         if (!PermissionHelper.isLocationGranted(context)) return
+
+        // Always seed immediately from best cached fix across all providers (indoor & outdoor)
+        getBestLastKnownLocation(locationManager)?.let { publishLocationIfBetter(it) }
+        requestImmediateFusedLocation()
+
         if (isGpsListening) return
 
+        var startedAnyListener = false
+
+        // 1. Register FusedLocationProviderClient continuous updates (works indoors via Wi-Fi/Cell + outdoors via GPS)
         runCatching {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                val lastKnown = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                if (lastKnown != null && (System.currentTimeMillis() - lastKnown.time) <= 45_000L) {
-                    _localGeoFix.value = GeoFix(
-                        latitude = lastKnown.latitude,
-                        longitude = lastKnown.longitude,
-                        accuracyMeters = lastKnown.accuracy,
-                        timestampMs = lastKnown.time
-                    )
-                }
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    GPS_MIN_TIME_MS,
-                    GPS_MIN_DISTANCE_M,
-                    gpsLocationListener,
-                    Looper.getMainLooper()
-                )
-                isGpsListening = true
-            }
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, GPS_MIN_TIME_MS)
+                .setMinUpdateIntervalMillis(2_000L)
+                .setMinUpdateDistanceMeters(GPS_MIN_DISTANCE_M)
+                .build()
+            fusedLocationClient.requestLocationUpdates(
+                request,
+                fusedLocationCallback,
+                Looper.getMainLooper()
+            )
+            startedAnyListener = true
         }.onFailure { e ->
-            Log.w(TAG, "No se pudo iniciar GPS_PROVIDER: ${e.message}")
+            Log.w(TAG, "No se pudo iniciar FusedLocationProviderClient: ${e.message}")
+        }
+
+        // 2. Register LocationManager across all active providers (GPS, Network, Passive) for offline resilience
+        val providersToTry = buildSet {
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+            add(LocationManager.PASSIVE_PROVIDER)
+            runCatching { addAll(locationManager.getProviders(true)) }
+        }
+        providersToTry.forEach { provider ->
+            runCatching {
+                if (locationManager.isProviderEnabled(provider)) {
+                    locationManager.requestLocationUpdates(
+                        provider,
+                        GPS_MIN_TIME_MS,
+                        GPS_MIN_DISTANCE_M,
+                        gpsLocationListener,
+                        Looper.getMainLooper()
+                    )
+                    startedAnyListener = true
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "No se pudo iniciar proveedor $provider: ${e.message}")
+            }
+        }
+
+        isGpsListening = startedAnyListener
+    }
+
+    @SuppressLint("MissingPermission")
+    fun requestImmediateFusedLocation() {
+        if (!PermissionHelper.isLocationGranted(context)) return
+
+        runCatching {
+            fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null) publishLocationIfBetter(loc)
+            }
+        }
+
+        runCatching {
+            currentLocationTokenSource?.cancel()
+            val tokenSource = CancellationTokenSource()
+            currentLocationTokenSource = tokenSource
+            fusedLocationClient.getCurrentLocation(
+                Priority.PRIORITY_HIGH_ACCURACY,
+                tokenSource.token
+            ).addOnSuccessListener { loc ->
+                if (loc != null) publishLocationIfBetter(loc)
+            }
         }
     }
 
     fun stopGpsSatelliteUpdates() {
+        currentLocationTokenSource?.cancel()
+        currentLocationTokenSource = null
         if (!isGpsListening) return
+        runCatching {
+            fusedLocationClient.removeLocationUpdates(fusedLocationCallback)
+        }
         runCatching {
             locationManager.removeUpdates(gpsLocationListener)
         }
         isGpsListening = false
+    }
+
+    private fun publishLocationIfBetter(location: Location) {
+        if (!isValidCoordinate(location.latitude, location.longitude)) return
+        val existing = _localGeoFix.value
+        val candidateTime = location.time.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val isBetter = existing == null ||
+            candidateTime >= existing.timestampMs - 5_000L ||
+            (location.accuracy > 0f && location.accuracy < existing.accuracyMeters)
+        if (isBetter) {
+            _localGeoFix.value = GeoFix(
+                latitude = location.latitude,
+                longitude = location.longitude,
+                accuracyMeters = if (location.hasAccuracy() && location.accuracy > 0f) location.accuracy else 25f,
+                timestampMs = candidateTime
+            )
+        }
     }
 
     fun startCompassSensor() {
@@ -221,24 +301,22 @@ class TacticalSensorLocationEngine(private val context: Context) {
         }
     }
 
+    private val fusedLocationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            val best = result.lastLocation ?: result.locations.lastOrNull() ?: return
+            publishLocationIfBetter(best)
+        }
+    }
+
     private val gpsLocationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            _localGeoFix.value = GeoFix(
-                latitude = location.latitude,
-                longitude = location.longitude,
-                accuracyMeters = location.accuracy,
-                timestampMs = System.currentTimeMillis()
-            )
+            publishLocationIfBetter(location)
         }
 
         @Deprecated("Deprecated in Java")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
 
-        override fun onProviderDisabled(provider: String) {
-            if (provider == LocationManager.GPS_PROVIDER) {
-                _localGeoFix.value = null
-            }
-        }
+        override fun onProviderDisabled(provider: String) = Unit
 
         override fun onProviderEnabled(provider: String) = Unit
     }
@@ -298,6 +376,43 @@ class TacticalSensorLocationEngine(private val context: Context) {
         private const val TAG = "TacticalSensorEngine"
         private const val GPS_MIN_TIME_MS = 3_000L
         private const val GPS_MIN_DISTANCE_M = 1.5f
+
+        fun isValidCoordinate(latitude: Double, longitude: Double): Boolean {
+            if (latitude.isNaN() || longitude.isNaN()) return false
+            if (latitude == 0.0 && longitude == 0.0) return false
+            return latitude in -90.0..90.0 && longitude in -180.0..180.0
+        }
+
+        @SuppressLint("MissingPermission")
+        fun getBestLastKnownLocation(locationManager: LocationManager): Location? {
+            val candidateProviders = linkedSetOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+            runCatching { candidateProviders.addAll(locationManager.getProviders(true)) }
+
+            var best: Location? = null
+            candidateProviders.forEach { provider ->
+                val loc = runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
+                if (loc != null && isValidCoordinate(loc.latitude, loc.longitude)) {
+                    val currentBest = best
+                    if (currentBest == null) {
+                        best = loc
+                    } else {
+                        val timeDiff = loc.time - currentBest.time
+                        val muchNewer = timeDiff > 30_000L
+                        val similarTimeMoreAccurate =
+                            timeDiff >= -30_000L && loc.accuracy > 0f &&
+                                (currentBest.accuracy <= 0f || loc.accuracy < currentBest.accuracy)
+                        if (muchNewer || similarTimeMoreAccurate) {
+                            best = loc
+                        }
+                    }
+                }
+            }
+            return best
+        }
 
         fun calculateBearingAndDistance(
             fromLat: Double,

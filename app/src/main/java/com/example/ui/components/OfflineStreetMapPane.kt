@@ -1,12 +1,18 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
+import android.location.Location
+import android.location.LocationManager
+import android.os.CancellationSignal
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +44,7 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -81,6 +88,11 @@ import com.example.location.TacticalSensorLocationEngine
 import com.example.model.ConnectedPeer
 import com.example.model.GeoFix
 import com.example.model.SharedMapPin
+import com.example.permissions.PermissionHelper
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.delay
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberCyanContainer
 import com.example.ui.theme.NeonEmerald
@@ -139,8 +151,23 @@ fun OfflineStreetMapPane(
     }
 
     var darkTilesEnabled by rememberSaveable { mutableStateOf(true) }
-    var hasCenteredOnGps by rememberSaveable { mutableStateOf(false) }
+    var hasCenteredOnRealFix by rememberSaveable { mutableStateOf(false) }
     var pendingPinPoint by remember { mutableStateOf<GeoPoint?>(null) }
+
+    // Immediate cached fix from LocationManager (GPS/Network/Passive) before first MapView frame
+    var directLocalFix by remember(context) {
+        mutableStateOf(readImmediateLocationManagerFix(context))
+    }
+    var pendingUserRecenter by remember { mutableStateOf(false) }
+    var isSearchingLocation by remember { mutableStateOf(false) }
+    var locationFeedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    val activeFusedCancelToken = remember { mutableStateOf<CancellationTokenSource?>(null) }
+    val activeLegacyCancelSignals = remember { mutableListOf<CancellationSignal>() }
+
+    val effectiveUserFix = remember(localGeoFix, directLocalFix) {
+        selectFresherValidFix(localGeoFix, directLocalFix)
+    }
 
     var isDownloadingCache by remember { mutableStateOf(false) }
     var cacheProgress by remember { mutableFloatStateOf(0f) }
@@ -156,15 +183,115 @@ fun OfflineStreetMapPane(
     }
 
     val activeGuidedPin = guidedMeetingPin?.takeIf { it.channel == selectedChannel }
+    val selfMarkerTitle = stringResource(R.string.map_self_marker_title)
 
-    val selfIcon = remember(context) { createTacticalMarkerIcon(context, NeonEmerald.toArgb(), 18) }
-    val peerIcon = remember(context) { createTacticalMarkerIcon(context, CyberCyan.toArgb(), 17) }
+    val selfIcon = remember(context) { createUserLocationBlueMarkerIcon(context) }
+    val peerIcon = remember(context) { createTacticalMarkerIcon(context, NeonEmerald.toArgb(), 17) }
     val pinIcon = remember(context) { createTacticalMarkerIcon(context, TacticalCrimson.toArgb(), 19) }
+
+    val latestLocalGeoFix by rememberUpdatedState(localGeoFix)
+    val requestRealLocationNow: (Boolean) -> Unit = remember(context) {
+        { triggeredByUserButton ->
+            if (!PermissionHelper.isLocationGranted(context)) {
+                isSearchingLocation = false
+                if (triggeredByUserButton) {
+                    locationFeedbackMessage = context.getString(R.string.map_location_permission_needed)
+                }
+            } else {
+                val hadFixBefore = selectFresherValidFix(latestLocalGeoFix, directLocalFix) != null
+                if (triggeredByUserButton && !hadFixBefore) {
+                    pendingUserRecenter = true
+                    isSearchingLocation = true
+                    locationFeedbackMessage = if (PermissionHelper.isLocationServiceEnabled(context)) {
+                        context.getString(R.string.map_searching_gps_notice)
+                    } else {
+                        context.getString(R.string.map_location_disabled_notice)
+                    }
+                } else if (triggeredByUserButton) {
+                    isSearchingLocation = true
+                }
+
+                // 1. Scan all LocationManager providers immediately (GPS, NETWORK, PASSIVE)
+                readImmediateLocationManagerFix(context)?.let { cachedFix ->
+                    directLocalFix = selectFresherValidFix(directLocalFix, cachedFix)
+                }
+
+                // 2. Query FusedLocationProviderClient.lastLocation + fresh high-accuracy current location
+                activeFusedCancelToken.value?.cancel()
+                val tokenSource = CancellationTokenSource()
+                activeFusedCancelToken.value = tokenSource
+
+                activeLegacyCancelSignals.forEach { runCatching { it.cancel() } }
+                activeLegacyCancelSignals.clear()
+
+                fetchRealLocationInstant(
+                    context = context,
+                    fusedCancellationTokenSource = tokenSource,
+                    legacySignalsCollector = activeLegacyCancelSignals,
+                    onLocationResolved = { fix ->
+                        directLocalFix = selectFresherValidFix(directLocalFix, fix)
+                        isSearchingLocation = false
+                        if (locationFeedbackMessage == context.getString(R.string.map_searching_gps_notice)) {
+                            locationFeedbackMessage = null
+                        }
+                    },
+                    onAllFinishedWithoutFix = {
+                        isSearchingLocation = false
+                        if (triggeredByUserButton && selectFresherValidFix(latestLocalGeoFix, directLocalFix) == null) {
+                            locationFeedbackMessage = if (PermissionHelper.isLocationServiceEnabled(context)) {
+                                context.getString(R.string.map_searching_gps_notice)
+                            } else {
+                                context.getString(R.string.map_location_disabled_notice)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    // Query FusedLocationProviderClient + LocationManager immediately when opening the map
+    LaunchedEffect(Unit) {
+        requestRealLocationNow(false)
+    }
+
+    // Auto-clear transient location notice after a few seconds once not actively searching
+    LaunchedEffect(locationFeedbackMessage, isSearchingLocation) {
+        if (locationFeedbackMessage != null && !isSearchingLocation) {
+            delay(3_500L)
+            locationFeedbackMessage = null
+        }
+    }
+
+    // Auto-center camera smoothly as soon as the first real coordinate arrives (or user tapped 🎯)
+    LaunchedEffect(
+        effectiveUserFix?.latitude,
+        effectiveUserFix?.longitude,
+        pendingUserRecenter,
+        mapViewRef
+    ) {
+        val mv = mapViewRef ?: return@LaunchedEffect
+        val fix = effectiveUserFix ?: return@LaunchedEffect
+        if (pendingUserRecenter || (!hasCenteredOnRealFix && activeGuidedPin == null)) {
+            mv.controller.animateTo(
+                GeoPoint(fix.latitude, fix.longitude),
+                16.5,
+                800L
+            )
+            hasCenteredOnRealFix = true
+            pendingUserRecenter = false
+            isSearchingLocation = false
+            if (locationFeedbackMessage == context.getString(R.string.map_searching_gps_notice)) {
+                locationFeedbackMessage = null
+            }
+        }
+    }
 
     LaunchedEffect(activeGuidedPin?.pinId, mapFocusPinRequestId, mapViewRef) {
         val mv = mapViewRef ?: return@LaunchedEffect
         val targetPin = activeGuidedPin ?: return@LaunchedEffect
-        hasCenteredOnGps = true
+        hasCenteredOnRealFix = true
+        pendingUserRecenter = false
         mv.controller.animateTo(
             GeoPoint(targetPin.latitude, targetPin.longitude),
             17.2,
@@ -175,13 +302,19 @@ fun OfflineStreetMapPane(
     DisposableEffect(lifecycleOwner, mapViewRef) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> mapViewRef?.onResume()
+                Lifecycle.Event.ON_RESUME -> {
+                    mapViewRef?.onResume()
+                    requestRealLocationNow(false)
+                }
                 Lifecycle.Event.ON_PAUSE -> mapViewRef?.onPause()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            activeFusedCancelToken.value?.cancel()
+            activeLegacyCancelSignals.forEach { runCatching { it.cancel() } }
+            activeLegacyCancelSignals.clear()
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapViewRef?.onPause()
         }
@@ -197,7 +330,7 @@ fun OfflineStreetMapPane(
         if (activeGuidedPin != null) {
             MeetingPinGuidanceHud(
                 pin = activeGuidedPin,
-                localGeoFix = localGeoFix,
+                localGeoFix = effectiveUserFix,
                 deviceAzimuthDegrees = deviceAzimuthDegrees,
                 onOpenFullCompass = onOpenFullCompass,
                 onClearGuidance = onClearGuidedMeetingPin
@@ -256,13 +389,26 @@ fun OfflineStreetMapPane(
                             setMultiTouchControls(true)
                             minZoomLevel = 1.0
                             maxZoomLevel = 19.0
-                            controller.setZoom(if (activeGuidedPin != null) 17.2 else 16.0)
-                            val initialCenter = when {
-                                activeGuidedPin != null -> GeoPoint(activeGuidedPin.latitude, activeGuidedPin.longitude)
-                                localGeoFix != null -> GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
-                                else -> GeoPoint(19.4326, -99.1332)
+                            when {
+                                activeGuidedPin != null -> {
+                                    controller.setZoom(17.2)
+                                    controller.setCenter(
+                                        GeoPoint(activeGuidedPin.latitude, activeGuidedPin.longitude)
+                                    )
+                                    hasCenteredOnRealFix = true
+                                }
+                                effectiveUserFix != null -> {
+                                    controller.setZoom(16.5)
+                                    controller.setCenter(
+                                        GeoPoint(effectiveUserFix.latitude, effectiveUserFix.longitude)
+                                    )
+                                    hasCenteredOnRealFix = true
+                                }
+                                else -> {
+                                    controller.setZoom(3.5)
+                                    controller.setCenter(GeoPoint(20.0, 0.0))
+                                }
                             }
-                            controller.setCenter(initialCenter)
                             invalidate()
                             mapViewRef = this
                         }
@@ -275,15 +421,6 @@ fun OfflineStreetMapPane(
                         mapView.overlayManager.tilesOverlay.setColorFilter(
                             if (darkTilesEnabled) TilesOverlay.INVERT_COLORS else null
                         )
-
-                        if (localGeoFix != null && !hasCenteredOnGps && activeGuidedPin == null) {
-                            mapView.controller.animateTo(
-                                GeoPoint(localGeoFix.latitude, localGeoFix.longitude),
-                                16.5,
-                                500L
-                            )
-                            hasCenteredOnGps = true
-                        }
 
                         // Rebuild overlays cleanly to reflect live GPS, peer markers, and PIN_MAP pins
                         mapView.overlays.clear()
@@ -304,14 +441,14 @@ fun OfflineStreetMapPane(
                             )
                         )
 
-                        // Local user GPS marker
-                        if (localGeoFix != null) {
+                        // Local user blue location marker ("Tú (Mi ubicación)")
+                        if (effectiveUserFix != null) {
                             val selfMarker = Marker(mapView).apply {
-                                position = GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                                position = GeoPoint(effectiveUserFix.latitude, effectiveUserFix.longitude)
                                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                                 icon = selfIcon
-                                title = "Tú ($localCallsign)"
-                                snippet = "GPS satelital • ±${localGeoFix.accuracyMeters.toInt()} m"
+                                title = selfMarkerTitle
+                                snippet = "$localCallsign • ±${effectiveUserFix.accuracyMeters.toInt()} m"
                             }
                             mapView.overlays.add(selfMarker)
                         }
@@ -321,10 +458,10 @@ fun OfflineStreetMapPane(
                             val lat = peer.latitude
                             val lon = peer.longitude
                             if (lat != null && lon != null) {
-                                val distSnippet = if (localGeoFix != null) {
+                                val distSnippet = if (effectiveUserFix != null) {
                                     val bd = TacticalSensorLocationEngine.calculateBearingAndDistance(
-                                        localGeoFix.latitude,
-                                        localGeoFix.longitude,
+                                        effectiveUserFix.latitude,
+                                        effectiveUserFix.longitude,
                                         lat,
                                         lon
                                     )
@@ -354,10 +491,10 @@ fun OfflineStreetMapPane(
 
                         // Shared Rally Point Pins (MEETING_PIN / PIN_MAP)
                         channelPins.forEach { pin ->
-                            val distPart = if (localGeoFix != null) {
+                            val distPart = if (effectiveUserFix != null) {
                                 val bd = TacticalSensorLocationEngine.calculateBearingAndDistance(
-                                    localGeoFix.latitude,
-                                    localGeoFix.longitude,
+                                    effectiveUserFix.latitude,
+                                    effectiveUserFix.longitude,
                                     pin.latitude,
                                     pin.longitude
                                 )
@@ -388,7 +525,49 @@ fun OfflineStreetMapPane(
                     }
                 )
 
-                // Floating map controls (Dark/Day style toggle + Re-center GPS)
+                // Floating GPS feedback banner ("Buscando señal GPS..." / status)
+                locationFeedbackMessage?.let { feedback ->
+                    Surface(
+                        color = PitchSurface.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CyberCyan),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("map_location_feedback_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isSearchingLocation) {
+                                CircularProgressIndicator(
+                                    color = CyberCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = null,
+                                    tint = CyberCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Text(
+                                text = feedback,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Floating map controls (Dark/Day style toggle + Re-center GPS 🎯)
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -418,30 +597,49 @@ fun OfflineStreetMapPane(
                         shape = CircleShape,
                         color = PitchSurface.copy(alpha = 0.92f),
                         border = BorderStroke(
-                            1.dp,
-                            if (localGeoFix != null) NeonEmerald else PitchSurfaceBorder
+                            1.5.dp,
+                            if (effectiveUserFix != null) CyberCyan else TacticalAmber
                         ),
                         modifier = Modifier.size(48.dp)
                     ) {
                         IconButton(
                             onClick = {
-                                val fix = localGeoFix
-                                if (fix != null) {
+                                val immediateFix = selectFresherValidFix(
+                                    effectiveUserFix,
+                                    readImmediateLocationManagerFix(context)
+                                )
+                                if (immediateFix != null) {
+                                    directLocalFix = selectFresherValidFix(directLocalFix, immediateFix)
+                                    hasCenteredOnRealFix = true
+                                    pendingUserRecenter = false
                                     mapViewRef?.controller?.animateTo(
-                                        GeoPoint(fix.latitude, fix.longitude),
+                                        GeoPoint(immediateFix.latitude, immediateFix.longitude),
                                         16.5,
-                                        450L
+                                        800L
                                     )
+                                    // Refresh in foreground to keep coordinates accurate
+                                    requestRealLocationNow(false)
+                                } else {
+                                    // Show "Buscando señal GPS..." and trigger immediate foreground fetch
+                                    requestRealLocationNow(true)
                                 }
                             },
                             modifier = Modifier.testTag("map_recenter_gps_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MyLocation,
-                                contentDescription = stringResource(R.string.map_recenter_cd),
-                                tint = if (localGeoFix != null) NeonEmerald else TextMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            if (isSearchingLocation && effectiveUserFix == null) {
+                                CircularProgressIndicator(
+                                    color = CyberCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = stringResource(R.string.map_recenter_cd),
+                                    tint = if (effectiveUserFix != null) CyberCyan else TacticalAmber,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -540,14 +738,14 @@ fun OfflineStreetMapPane(
             }
         }
 
-        // 1-Tap Action: Mark Meeting Point Here (uses live GPS fix or current map center)
+        // 1-Tap Action: Mark Meeting Point Here (uses live real fix or current map center)
         Button(
             onClick = {
-                val point = if (localGeoFix != null) {
-                    GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                val point = if (effectiveUserFix != null) {
+                    GeoPoint(effectiveUserFix.latitude, effectiveUserFix.longitude)
                 } else {
                     val c = mapViewRef?.mapCenter
-                    if (c != null) GeoPoint(c.latitude, c.longitude) else GeoPoint(19.4326, -99.1332)
+                    if (c != null) GeoPoint(c.latitude, c.longitude) else GeoPoint(0.0, 0.0)
                 }
                 pendingPinPoint = point
             },
@@ -580,8 +778,8 @@ fun OfflineStreetMapPane(
             onClick = {
                 val mv = mapViewRef ?: return@Button
                 if (isDownloadingCache) return@Button
-                val center = if (localGeoFix != null) {
-                    GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                val center = if (effectiveUserFix != null) {
+                    GeoPoint(effectiveUserFix.latitude, effectiveUserFix.longitude)
                 } else {
                     GeoPoint(mv.mapCenter.latitude, mv.mapCenter.longitude)
                 }
@@ -1014,6 +1212,152 @@ private fun createTacticalMarkerIcon(context: Context, fillColor: Int, radiusDp:
     canvas.drawCircle(cx, cy, cx * 0.50f, corePaint)
 
     return BitmapDrawable(context.resources, bitmap)
+}
+
+private fun createUserLocationBlueMarkerIcon(context: Context): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val sizePx = (20 * 2 * density).toInt().coerceAtLeast(32)
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val cx = sizePx / 2f
+    val cy = sizePx / 2f
+
+    // Translucent blue radar halo
+    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF00B0FF.toInt()
+        alpha = 72
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, cx * 0.96f, haloPaint)
+
+    // Crisp white outer ring for instant map contrast
+    val whiteRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, cx * 0.58f, whiteRingPaint)
+
+    // Vivid blue core ("Tú (Mi ubicación)")
+    val coreBluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF00B0FF.toInt()
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, cx * 0.43f, coreBluePaint)
+
+    return BitmapDrawable(context.resources, bitmap)
+}
+
+@SuppressLint("MissingPermission")
+private fun readImmediateLocationManagerFix(context: Context): GeoFix? {
+    if (!PermissionHelper.isLocationGranted(context)) return null
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val bestLoc = TacticalSensorLocationEngine.getBestLastKnownLocation(lm) ?: return null
+    return bestLoc.toValidGeoFix()
+}
+
+@SuppressLint("MissingPermission")
+private fun fetchRealLocationInstant(
+    context: Context,
+    fusedCancellationTokenSource: CancellationTokenSource,
+    legacySignalsCollector: MutableList<CancellationSignal>,
+    onLocationResolved: (GeoFix) -> Unit,
+    onAllFinishedWithoutFix: () -> Unit
+) {
+    if (!PermissionHelper.isLocationGranted(context)) {
+        onAllFinishedWithoutFix()
+        return
+    }
+
+    val fusedClient = LocationServices.getFusedLocationProviderClient(context)
+    var resolvedAny = false
+    var pendingRequests = 0
+
+    fun markCompleted() {
+        pendingRequests = (pendingRequests - 1).coerceAtLeast(0)
+        if (pendingRequests == 0 && !resolvedAny) {
+            onAllFinishedWithoutFix()
+        }
+    }
+
+    fun deliverIfValid(location: Location?) {
+        val fix = location?.toValidGeoFix() ?: return
+        resolvedAny = true
+        onLocationResolved(fix)
+    }
+
+    // 1. Immediate FusedLocationProviderClient.lastLocation
+    pendingRequests += 1
+    runCatching {
+        fusedClient.lastLocation
+            .addOnSuccessListener { loc -> deliverIfValid(loc) }
+            .addOnCompleteListener { markCompleted() }
+    }.onFailure { markCompleted() }
+
+    // 2. Fresh foreground reading via FusedLocationProviderClient.getCurrentLocation(HIGH_ACCURACY)
+    pendingRequests += 1
+    runCatching {
+        fusedClient.getCurrentLocation(
+            Priority.PRIORITY_HIGH_ACCURACY,
+            fusedCancellationTokenSource.token
+        )
+            .addOnSuccessListener { loc -> deliverIfValid(loc) }
+            .addOnCompleteListener { markCompleted() }
+    }.onFailure { markCompleted() }
+
+    // 3. Direct LocationManager active providers (NETWORK_PROVIDER + GPS_PROVIDER) for indoor & strict offline resilience
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    if (lm != null) {
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        val activeProviders = listOf(
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER
+        ).filter { provider ->
+            runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+        activeProviders.forEach { provider ->
+            pendingRequests += 1
+            val signal = CancellationSignal()
+            legacySignalsCollector.add(signal)
+            runCatching {
+                LocationManagerCompat.getCurrentLocation(
+                    lm,
+                    provider,
+                    signal,
+                    mainExecutor
+                ) { loc ->
+                    deliverIfValid(loc)
+                    markCompleted()
+                }
+            }.onFailure { markCompleted() }
+        }
+    }
+}
+
+private fun Location.toValidGeoFix(): GeoFix? {
+    if (!TacticalSensorLocationEngine.isValidCoordinate(latitude, longitude)) return null
+    return GeoFix(
+        latitude = latitude,
+        longitude = longitude,
+        accuracyMeters = if (hasAccuracy() && accuracy > 0f) accuracy else 25f,
+        timestampMs = time.takeIf { it > 0L } ?: System.currentTimeMillis()
+    )
+}
+
+private fun selectFresherValidFix(first: GeoFix?, second: GeoFix?): GeoFix? {
+    val validFirst = first?.takeIf {
+        TacticalSensorLocationEngine.isValidCoordinate(it.latitude, it.longitude)
+    }
+    val validSecond = second?.takeIf {
+        TacticalSensorLocationEngine.isValidCoordinate(it.latitude, it.longitude)
+    }
+    return when {
+        validFirst == null -> validSecond
+        validSecond == null -> validFirst
+        validSecond.timestampMs > validFirst.timestampMs -> validSecond
+        validFirst.timestampMs > validSecond.timestampMs -> validFirst
+        validSecond.accuracyMeters < validFirst.accuracyMeters -> validSecond
+        else -> validFirst
+    }
 }
 
 private fun formatPinTime(timestampMs: Long): String {

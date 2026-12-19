@@ -162,6 +162,10 @@
     <string name="guidance_active_badge">GUIANDO A PUNTO DE REUNIÓN</string>
     <string name="guidance_open_compass">Brújula</string>
     <string name="guidance_clear_action">Quitar guía</string>
+    <string name="map_self_marker_title">Tú (Mi ubicación)</string>
+    <string name="map_searching_gps_notice">Buscando señal GPS...</string>
+    <string name="map_location_permission_needed">Activa el permiso de ubicación para centrar el mapa</string>
+    <string name="map_location_disabled_notice">Activa la ubicación (GPS) del teléfono</string>
 
     <!-- Actualizaciones desde GitHub Releases -->
     <string name="update_section_title">Actualizaciones de la App</string>
