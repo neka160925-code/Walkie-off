@@ -40,6 +40,7 @@ class RadioAudioEngine(
 
     private var currentOutputFile: File? = null
     private var recordingStartMs: Long = 0L
+    private var recorderHadError: Boolean = false
     private var amplitudeJob: Job? = null
     private var playbackProgressJob: Job? = null
     private var beaconSirenJob: Job? = null
@@ -141,10 +142,12 @@ class RadioAudioEngine(
 
     fun startRecording(messageId: String): Boolean {
         stopPlayback()
+        cleanupRecorder()
         if (!voiceClipsDir.exists()) voiceClipsDir.mkdirs()
 
         val outputFile = File(voiceClipsDir, "tx_${messageId.take(12)}.m4a")
         currentOutputFile = outputFile
+        recorderHadError = false
 
         return runCatching {
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -154,12 +157,16 @@ class RadioAudioEngine(
                 MediaRecorder()
             }
             recorder.apply {
+                setOnErrorListener { _, what, extra ->
+                    Log.w(TAG, "MediaRecorder error during capture: what=$what extra=$extra")
+                    recorderHadError = true
+                }
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
-                setAudioSamplingRate(16_000)
-                setAudioEncodingBitRate(24_000)
+                setAudioSamplingRate(44_100)
+                setAudioEncodingBitRate(32_000)
                 setOutputFile(outputFile.absolutePath)
                 prepare()
                 start()
@@ -182,16 +189,25 @@ class RadioAudioEngine(
         amplitudeJob = null
         val duration = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(0L)
         val file = currentOutputFile
+        val recorder = mediaRecorder
 
-        val stoppedCleanly = runCatching {
-            mediaRecorder?.stop()
-            true
-        }.getOrDefault(false)
+        // Avoid calling MediaRecorder.stop() on very short taps or errored sessions,
+        // which triggers native Stagefright error -1007 (no encoded frames written yet).
+        val shouldAttemptStop = recorder != null && !recorderHadError && duration >= MIN_RECORDING_MS
+        val stoppedCleanly = if (shouldAttemptStop) {
+            runCatching {
+                recorder?.stop()
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
 
         cleanupRecorder()
         resetWaveform()
         _recordingDurationMs.value = 0L
         currentOutputFile = null
+        recorderHadError = false
 
         if (!stoppedCleanly || file == null || !file.exists() || file.length() < 256L || duration < MIN_RECORDING_MS) {
             file?.delete()
@@ -396,6 +412,6 @@ class RadioAudioEngine(
         private const val TAG = "RadioAudioEngine"
         private const val WAVEFORM_BARS = 28
         private const val IDLE_LEVEL = 0.08f
-        private const val MIN_RECORDING_MS = 280L
+        private const val MIN_RECORDING_MS = 450L
     }
 }

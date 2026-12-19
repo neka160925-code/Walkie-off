@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -86,10 +88,13 @@ fun RadioLinkScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
 
     var showEditCallsignDialog by rememberSaveable { mutableStateOf(false) }
     var showPeersSheet by rememberSaveable { mutableStateOf(false) }
     var showPermissionsSheet by rememberSaveable { mutableStateOf(false) }
+    var isRadioManuallyCollapsed by rememberSaveable { mutableStateOf(false) }
+    var isChatInputFocused by remember { mutableStateOf(false) }
 
     BackHandler(enabled = uiState.selectedTab == AppTab.RADAR_COMPASS) {
         viewModel.selectTab(AppTab.RADIO_CHAT)
@@ -147,6 +152,7 @@ fun RadioLinkScreen(
 
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val isPttCollapsed = isRadioManuallyCollapsed || isChatInputFocused || isImeVisible
 
     Box(
         modifier = Modifier
@@ -160,7 +166,7 @@ fun RadioLinkScreen(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideLayout = maxWidth >= 700.dp
-            val isShortHeight = maxHeight < 700.dp
+            val isShortHeight = maxHeight < 760.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
                 // Incoming PING_LOCATE Beacon Banner visible on ANY tab
@@ -366,7 +372,7 @@ fun RadioLinkScreen(
                         onChannelSelected = viewModel::selectChannel
                     )
 
-                    if (!isImeVisible) {
+                    if (!isImeVisible && !isChatInputFocused) {
                         ModeTabSwitcher(
                             selectedTab = uiState.selectedTab,
                             onTabSelected = viewModel::selectTab
@@ -382,28 +388,39 @@ fun RadioLinkScreen(
 
                     when (uiState.selectedTab) {
                         AppTab.RADIO_CHAT -> {
-                            if (!isImeVisible) {
-                                PttTransceiverDeck(
-                                    selectedChannel = uiState.selectedChannel,
-                                    connectedPeers = uiState.connectedPeers,
-                                    activeChatTarget = uiState.activeChatTarget,
-                                    isTransmitting = uiState.isTransmitting,
-                                    recordingDurationMs = uiState.recordingDurationMs,
-                                    activeReceiverName = uiState.activeReceiverName,
-                                    waveformSamples = uiState.waveformSamples,
-                                    useSpeakerphone = uiState.useSpeakerphone,
-                                    volumeLevel = uiState.volumeLevel,
-                                    audioPermissionGranted = uiState.permissionAudioGranted,
-                                    compactMode = isShortHeight,
-                                    onPttPressed = viewModel::onPttPressed,
-                                    onPttReleased = viewModel::onPttReleased,
-                                    onRequestPermissions = launchOneTapPermissions,
-                                    onToggleSpeakerphone = viewModel::toggleSpeakerphone,
-                                    onVolumeChanged = viewModel::setVolumeLevel,
-                                    onPeerSelectedForDm = viewModel::selectPeerForPrivateChat,
-                                    onOpenPeersSheet = { showPeersSheet = true }
-                                )
+                            PttTransceiverDeck(
+                                selectedChannel = uiState.selectedChannel,
+                                connectedPeers = uiState.connectedPeers,
+                                activeChatTarget = uiState.activeChatTarget,
+                                isTransmitting = uiState.isTransmitting,
+                                recordingDurationMs = uiState.recordingDurationMs,
+                                activeReceiverName = uiState.activeReceiverName,
+                                waveformSamples = uiState.waveformSamples,
+                                useSpeakerphone = uiState.useSpeakerphone,
+                                volumeLevel = uiState.volumeLevel,
+                                audioPermissionGranted = uiState.permissionAudioGranted,
+                                compactMode = isShortHeight,
+                                isCollapsed = isPttCollapsed,
+                                showCollapseControl = true,
+                                onToggleCollapsed = {
+                                    if (isPttCollapsed) {
+                                        focusManager.clearFocus()
+                                        isChatInputFocused = false
+                                        isRadioManuallyCollapsed = false
+                                    } else {
+                                        isRadioManuallyCollapsed = true
+                                    }
+                                },
+                                onPttPressed = viewModel::onPttPressed,
+                                onPttReleased = viewModel::onPttReleased,
+                                onRequestPermissions = launchOneTapPermissions,
+                                onToggleSpeakerphone = viewModel::toggleSpeakerphone,
+                                onVolumeChanged = viewModel::setVolumeLevel,
+                                onPeerSelectedForDm = viewModel::selectPeerForPrivateChat,
+                                onOpenPeersSheet = { showPeersSheet = true }
+                            )
 
+                            if (!isPttCollapsed) {
                                 QuickAlertsStrip(onSendAlert = viewModel::sendQuickAlert)
                             }
 
@@ -418,6 +435,10 @@ fun RadioLinkScreen(
                                 onOpenPeersSheet = { showPeersSheet = true },
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
+                                onInputFocusChanged = { focused ->
+                                    isChatInputFocused = focused
+                                },
+                                autoScrollKey = isPttCollapsed to isImeVisible,
                                 modifier = Modifier.weight(1f)
                             )
                         }

@@ -42,6 +42,9 @@
     <string name="cd_volume_down">Bajar volumen</string>
     <string name="cd_volume_up">Subir volumen</string>
     <string name="cd_ptt_button">Botón Push To Talk, mantén presionado para grabar y transmitir voz</string>
+    <string name="ptt_minimize_label">🔽 Minimizar Radio / Ver Más Chat</string>
+    <string name="ptt_expand_label">🔼 Expandir Radio</string>
+    <string name="ptt_quick_hold_label">MANTÉN PTT</string>
 
     <!-- Alertas instantáneas y chat offline -->
     <string name="quick_alerts_title">ALERTAS INSTANTÁNEAS</string>

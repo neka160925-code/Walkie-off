@@ -87,9 +87,11 @@ import com.example.ui.theme.TextSecondary
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.cachemanager.CacheManager
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
+import org.osmdroid.tileprovider.tilesource.TileSourcePolicy
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
@@ -204,10 +206,15 @@ fun OfflineStreetMapPane(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
+                        clearLegacyTileDatabase(ctx)
                         MapView(ctx).apply {
-                            setTileSource(TileSourceFactory.MAPNIK)
+                            setTileSource(ARCGIS_WORLD_STREET_TILES)
+                            overlayManager.tilesOverlay.setColorFilter(
+                                if (darkTilesEnabled) TilesOverlay.INVERT_COLORS else null
+                            )
+                            tileProvider.clearTileCache()
                             setMultiTouchControls(true)
-                            minZoomLevel = 5.0
+                            minZoomLevel = 1.0
                             maxZoomLevel = 19.0
                             controller.setZoom(16.0)
                             val initialCenter = if (localGeoFix != null) {
@@ -216,11 +223,15 @@ fun OfflineStreetMapPane(
                                 GeoPoint(19.4326, -99.1332)
                             }
                             controller.setCenter(initialCenter)
+                            invalidate()
                             mapViewRef = this
                         }
                     },
                     update = { mapView ->
                         mapViewRef = mapView
+                        if (mapView.tileProvider.tileSource.name() != ARCGIS_WORLD_STREET_TILES.name()) {
+                            mapView.setTileSource(ARCGIS_WORLD_STREET_TILES)
+                        }
                         mapView.overlayManager.tilesOverlay.setColorFilter(
                             if (darkTilesEnabled) TilesOverlay.INVERT_COLORS else null
                         )
@@ -481,13 +492,20 @@ fun OfflineStreetMapPane(
                 } else {
                     GeoPoint(mv.mapCenter.latitude, mv.mapCenter.longitude)
                 }
-                val deltaDeg = 0.014 // ~1.5 km radius around current location for fast, crisp Z13-17 cache
+                val deltaDeg = 0.010 // ~1.1 km radius around current location for fast, crisp Z13-17 cache
                 val boundingBox = BoundingBox(
                     center.latitude + deltaDeg,
                     center.longitude + deltaDeg,
                     center.latitude - deltaDeg,
                     center.longitude - deltaDeg
                 )
+
+                val activeTileSource = mv.tileProvider.tileSource
+                if (activeTileSource is OnlineTileSourceBase &&
+                    !activeTileSource.tileSourcePolicy.acceptsBulkDownload()
+                ) {
+                    mv.setTileSource(ARCGIS_WORLD_STREET_TILES)
+                }
 
                 isDownloadingCache = true
                 cacheProgress = 0f
@@ -673,13 +691,60 @@ private fun PlaceRallyPinDialog(
     )
 }
 
+private const val TILE_SOURCE_ARCGIS_V3 = "ArcGISStreetV3"
+
+private val ARCGIS_WORLD_STREET_TILES: OnlineTileSourceBase = object : OnlineTileSourceBase(
+    TILE_SOURCE_ARCGIS_V3,
+    1,
+    19,
+    256,
+    "",
+    arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/"),
+    "© Esri — World Street Map",
+    TileSourcePolicy(2, TileSourcePolicy.FLAG_NO_BULK.inv())
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        return "$baseUrl${MapTileIndex.getZoom(pMapTileIndex)}/${MapTileIndex.getY(pMapTileIndex)}/${MapTileIndex.getX(pMapTileIndex)}"
+    }
+}
+
 private fun configureOsmDroid(context: Context) {
     val config = Configuration.getInstance()
     config.userAgentValue = context.packageName
+    val previousTileCache = config.osmdroidTileCache
     val baseDir = File(context.cacheDir, "osmdroid").apply { if (!exists()) mkdirs() }
     val tileDir = File(baseDir, "tiles").apply { if (!exists()) mkdirs() }
+
     config.osmdroidBasePath = baseDir
     config.osmdroidTileCache = tileDir
+
+    purgeSqliteCacheFiles(previousTileCache)
+    purgeSqliteCacheFiles(tileDir)
+}
+
+private fun clearLegacyTileDatabase(context: Context) {
+    val config = Configuration.getInstance()
+    purgeSqliteCacheFiles(config.osmdroidTileCache)
+    purgeSqliteCacheFiles(File(context.cacheDir, "osmdroid/tiles"))
+}
+
+private fun purgeSqliteCacheFiles(dir: File?) {
+    if (dir == null || !dir.exists()) return
+    dir.listFiles()?.forEach { entry ->
+        val nameLower = entry.name.lowercase(Locale.US)
+        when {
+            entry.isFile && (
+                nameLower.startsWith("cache.db") ||
+                    nameLower.endsWith(".sqlite") ||
+                    nameLower.contains(".sqlite-")
+                ) -> {
+                runCatching { entry.delete() }
+            }
+            entry.isDirectory && entry.name != TILE_SOURCE_ARCGIS_V3 -> {
+                runCatching { entry.deleteRecursively() }
+            }
+        }
+    }
 }
 
 private fun createTacticalMarkerIcon(context: Context, fillColor: Int, radiusDp: Int): BitmapDrawable {

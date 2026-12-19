@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,7 +56,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -66,6 +67,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -102,6 +104,9 @@ fun PttTransceiverDeck(
     volumeLevel: Float,
     audioPermissionGranted: Boolean,
     compactMode: Boolean,
+    isCollapsed: Boolean = false,
+    showCollapseControl: Boolean = false,
+    onToggleCollapsed: () -> Unit = {},
     onPttPressed: () -> Boolean,
     onPttReleased: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -114,70 +119,277 @@ fun PttTransceiverDeck(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
         color = PitchSurface,
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(if (isCollapsed) 16.dp else 22.dp),
         border = BorderStroke(
             1.dp,
             when {
-                isTransmitting -> TacticalCrimson.copy(alpha = 0.7f)
-                activeReceiverName != null -> CyberCyan.copy(alpha = 0.7f)
+                isTransmitting -> TacticalCrimson.copy(alpha = 0.75f)
+                activeReceiverName != null -> CyberCyan.copy(alpha = 0.75f)
                 else -> PitchSurfaceBorder
             }
         )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = if (compactMode) 8.dp else 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Live connected peers quick strip (tap any peer to open 1-to-1 private DM)
-            LivePeersMiniStrip(
+        if (isCollapsed) {
+            CollapsedQuickPttBar(
                 selectedChannel = selectedChannel,
-                connectedPeers = connectedPeers,
-                activeChatTarget = activeChatTarget,
-                onPeerClick = onPeerSelectedForDm,
-                onOpenPeersSheet = onOpenPeersSheet
-            )
-
-            Spacer(modifier = Modifier.height(if (compactMode) 6.dp else 10.dp))
-
-            // Giant Circular Push-To-Talk Button with live radar/sonar bezel
-            val outerSize = if (compactMode) 144.dp else 196.dp
-            val coreSize = if (compactMode) 114.dp else 154.dp
-
-            GiantPttButton(
-                outerSize = outerSize,
-                coreSize = coreSize,
+                connectedPeersCount = connectedPeers.size,
                 isTransmitting = isTransmitting,
                 recordingDurationMs = recordingDurationMs,
                 activeReceiverName = activeReceiverName,
+                waveformSamples = waveformSamples,
                 audioPermissionGranted = audioPermissionGranted,
                 onPttPressed = onPttPressed,
                 onPttReleased = onPttReleased,
-                onRequestPermissions = onRequestPermissions
+                onRequestPermissions = onRequestPermissions,
+                onExpandClick = onToggleCollapsed
             )
-
-            Spacer(modifier = Modifier.height(if (compactMode) 6.dp else 10.dp))
-
-            // Live Audio Waveform Visualizer
-            LiveWaveformBar(
-                samples = waveformSamples,
-                isTransmitting = isTransmitting,
-                isReceiving = activeReceiverName != null,
+        } else {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compactMode) 24.dp else 32.dp)
-            )
+                    .padding(horizontal = 12.dp, vertical = if (compactMode) 6.dp else 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Live connected peers quick strip (tap any peer to open 1-to-1 private DM)
+                LivePeersMiniStrip(
+                    selectedChannel = selectedChannel,
+                    connectedPeers = connectedPeers,
+                    activeChatTarget = activeChatTarget,
+                    onPeerClick = onPeerSelectedForDm,
+                    onOpenPeersSheet = onOpenPeersSheet
+                )
 
-            if (!compactMode) {
-                Spacer(modifier = Modifier.height(10.dp))
-                AudioOutputControlRow(
-                    useSpeakerphone = useSpeakerphone,
-                    volumeLevel = volumeLevel,
-                    onToggleSpeakerphone = onToggleSpeakerphone,
-                    onVolumeChanged = onVolumeChanged
+                Spacer(modifier = Modifier.height(if (compactMode) 4.dp else 8.dp))
+
+                // Giant Circular Push-To-Talk Button sized to preserve ample Live Chat room
+                val outerSize = if (compactMode) 128.dp else 160.dp
+                val coreSize = if (compactMode) 102.dp else 128.dp
+
+                GiantPttButton(
+                    outerSize = outerSize,
+                    coreSize = coreSize,
+                    isTransmitting = isTransmitting,
+                    recordingDurationMs = recordingDurationMs,
+                    activeReceiverName = activeReceiverName,
+                    audioPermissionGranted = audioPermissionGranted,
+                    onPttPressed = onPttPressed,
+                    onPttReleased = onPttReleased,
+                    onRequestPermissions = onRequestPermissions
+                )
+
+                Spacer(modifier = Modifier.height(if (compactMode) 4.dp else 6.dp))
+
+                // Live Audio Waveform Visualizer
+                LiveWaveformBar(
+                    samples = waveformSamples,
+                    isTransmitting = isTransmitting,
+                    isReceiving = activeReceiverName != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compactMode) 18.dp else 24.dp)
+                )
+
+                if (!compactMode) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    AudioOutputControlRow(
+                        useSpeakerphone = useSpeakerphone,
+                        volumeLevel = volumeLevel,
+                        onToggleSpeakerphone = onToggleSpeakerphone,
+                        onVolumeChanged = onVolumeChanged
+                    )
+                }
+
+                if (showCollapseControl) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        onClick = onToggleCollapsed,
+                        color = PitchSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PitchSurfaceBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("toggle_ptt_collapse_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ptt_minimize_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CyberCyan,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsedQuickPttBar(
+    selectedChannel: Int,
+    connectedPeersCount: Int,
+    isTransmitting: Boolean,
+    recordingDurationMs: Long,
+    activeReceiverName: String?,
+    waveformSamples: List<Float>,
+    audioPermissionGranted: Boolean,
+    onPttPressed: () -> Boolean,
+    onPttReleased: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onExpandClick: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val isReceiving = activeReceiverName != null
+    val accentColor by animateColorAsState(
+        targetValue = when {
+            !audioPermissionGranted -> TacticalAmber
+            isTransmitting -> TacticalCrimson
+            isReceiving -> CyberCyan
+            else -> NeonEmerald
+        },
+        label = "quickPttAccent"
+    )
+    val pttCd = stringResource(R.string.cd_ptt_button)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("collapsed_ptt_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Quick Push-To-Talk pill button (48.dp touch height, full hold-to-talk support)
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    when {
+                        isTransmitting -> TacticalCrimsonContainer
+                        isReceiving -> CyberCyanContainer
+                        else -> NeonEmeraldContainer
+                    }
+                )
+                .semantics { contentDescription = pttCd }
+                .testTag("quick_ptt_button")
+                .pointerInput(audioPermissionGranted) {
+                    detectTapGestures(
+                        onPress = {
+                            if (!audioPermissionGranted) {
+                                onRequestPermissions()
+                                return@detectTapGestures
+                            }
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val started = onPttPressed()
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                if (started) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPttReleased()
+                                }
+                            }
+                        }
+                    )
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = when {
+                        !audioPermissionGranted -> Icons.Rounded.MicOff
+                        isReceiving -> Icons.Rounded.GraphicEq
+                        else -> Icons.Rounded.Mic
+                    },
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = when {
+                        !audioPermissionGranted -> "PERMISOS"
+                        isTransmitting -> "TX ${formatDuration(recordingDurationMs)}"
+                        isReceiving -> "RX"
+                        else -> stringResource(R.string.ptt_quick_hold_label)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accentColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Compact status & live waveform indicator in center
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = when {
+                    isTransmitting -> "Transmitiendo en CH-$selectedChannel…"
+                    isReceiving -> "RX • ${activeReceiverName.orEmpty()}"
+                    connectedPeersCount == 1 -> "CH-$selectedChannel • 1 radio"
+                    connectedPeersCount > 1 -> "CH-$selectedChannel • $connectedPeersCount radios"
+                    else -> "CH-$selectedChannel • Radio activo"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isTransmitting) TacticalCrimson else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            LiveWaveformBar(
+                samples = waveformSamples.take(16),
+                isTransmitting = isTransmitting,
+                isReceiving = isReceiving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+            )
+        }
+
+        // Expand radio button (48.dp minimum touch target)
+        Surface(
+            onClick = onExpandClick,
+            color = PitchSurfaceElevated,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("toggle_ptt_collapse_button")
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.ptt_expand_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyberCyan,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }
@@ -217,7 +429,8 @@ private fun LivePeersMiniStrip(
                     text = "Escaneando radios en CH-$selectedChannel (Bluetooth / Wi-Fi Direct)…",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -320,7 +533,6 @@ private fun GiantPttButton(
             val maxR = size.minDimension / 2f
             val baseR = maxR * 0.72f
 
-            // Expanding sonar pulse rings
             val ringCount = if (isTransmitting || isReceiving) 2 else 1
             for (i in 0 until ringCount) {
                 val p = (wavePhase + i * 0.5f) % 1f
@@ -334,7 +546,6 @@ private fun GiantPttButton(
                 )
             }
 
-            // Static precision degree ticks around bezel
             val tickOuter = maxR * 0.90f
             val tickInner = maxR * 0.84f
             for (deg in 0 until 360 step 15) {
@@ -394,7 +605,6 @@ private fun GiantPttButton(
                 },
             contentAlignment = Alignment.Center
         ) {
-            // Luminous metallic border ring
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     color = accentColor,
@@ -406,7 +616,7 @@ private fun GiantPttButton(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(12.dp)
+                modifier = Modifier.padding(10.dp)
             ) {
                 Icon(
                     imageVector = when {
@@ -416,9 +626,9 @@ private fun GiantPttButton(
                     },
                     contentDescription = null,
                     tint = accentColor,
-                    modifier = Modifier.size(if (coreSize < 130.dp) 30.dp else 40.dp)
+                    modifier = Modifier.size(if (coreSize < 120.dp) 26.dp else 34.dp)
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = when {
                         !audioPermissionGranted -> stringResource(R.string.ptt_no_permission_label)
@@ -426,10 +636,10 @@ private fun GiantPttButton(
                         isReceiving -> "RX • ${activeReceiverName.orEmpty()}"
                         else -> stringResource(R.string.ptt_hold_to_talk)
                     },
-                    style = if (coreSize < 130.dp) {
+                    style = if (coreSize < 120.dp) {
                         MaterialTheme.typography.labelSmall
                     } else {
-                        MaterialTheme.typography.labelLarge
+                        MaterialTheme.typography.labelMedium
                     },
                     color = if (isTransmitting) TacticalCrimson else TextPrimary,
                     textAlign = TextAlign.Center,

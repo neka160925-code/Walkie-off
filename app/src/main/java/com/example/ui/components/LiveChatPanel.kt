@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -53,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -132,13 +135,16 @@ fun LiveChatSection(
     onOpenPeersSheet: () -> Unit,
     onSendTextMessage: (String) -> Unit,
     onTogglePlayVoice: (RadioMessage) -> Unit,
+    onInputFocusChanged: (Boolean) -> Unit = {},
+    autoScrollKey: Any = Unit,
     modifier: Modifier = Modifier
 ) {
     val channelMessages = messages.filter { it.channel == selectedChannel }
+    val lastMessageId = channelMessages.lastOrNull()?.messageId
     val listState = rememberLazyListState()
     var messageDraft by rememberSaveable { mutableStateOf("") }
 
-    LaunchedEffect(channelMessages.size) {
+    LaunchedEffect(channelMessages.size, lastMessageId, selectedChannel, autoScrollKey) {
         if (channelMessages.isNotEmpty()) {
             listState.animateScrollToItem(channelMessages.lastIndex)
         }
@@ -159,10 +165,11 @@ fun LiveChatSection(
             onOpenPeersSheet = onOpenPeersSheet
         )
 
-        // Messages & Voice History Stream
+        // Messages & Voice History Stream (guaranteed minimum readable height of 220.dp)
         Box(
             modifier = Modifier
                 .weight(1f)
+                .heightIn(min = 220.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
         ) {
@@ -174,9 +181,12 @@ fun LiveChatSection(
             } else {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(vertical = 8.dp),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("live_chat_list")
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .heightIn(min = 220.dp)
+                        .testTag("live_chat_list")
                 ) {
                     items(channelMessages, key = { it.messageId }) { msg ->
                         RadioMessageCard(
@@ -254,6 +264,9 @@ fun LiveChatSection(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .onFocusChanged { focusState ->
+                            onInputFocusChanged(focusState.isFocused)
+                        }
                         .testTag("chat_text_input")
                 )
 
