@@ -1,0 +1,169 @@
+<resources>
+    <string name="app_name">RadioLink Offline</string>
+
+    <!-- Navegación y secciones -->
+    <string name="tab_radio">Radio PTT</string>
+    <string name="tab_peers">Nodos</string>
+    <string name="tab_history">Registro</string>
+
+    <!-- Cabecera e identidad -->
+    <string name="callsign_label">INDICATIVO</string>
+    <string name="edit_callsign_title">Editar indicativo de radio</string>
+    <string name="edit_callsign_hint">Ej. Alfa-01, Base-Norte</string>
+    <string name="save_action">Guardar</string>
+    <string name="cancel_action">Cancelar</string>
+    <string name="cd_edit_callsign">Editar nombre de operador</string>
+    <string name="cd_mesh_settings">Configuración de radio y permisos</string>
+
+    <!-- Estado de red P2P / Mesh -->
+    <string name="status_offline">SIN CONEXIÓN P2P</string>
+    <string name="status_scanning">ESCANEANDO CANAL</string>
+    <string name="status_connected">RED MESH ACTIVA</string>
+    <string name="status_transmitting">TRANSMITIENDO VOZ (TX)</string>
+    <string name="status_receiving">RECIBIENDO SEÑAL (RX)</string>
+    <string name="status_permissions_needed">PERMISOS REQUERIDOS</string>
+    <string name="channel_prefix">CH %1$d</string>
+    <string name="channel_frequency">CH-%1$d • %2$s MHz</string>
+    <string name="connected_nodes_count">%1$d radios en canal</string>
+    <string name="connected_nodes_single">1 radio en canal</string>
+    <string name="no_nodes_connected">Sin radios cercanos</string>
+    <string name="mesh_relay_active">Retransmisión Mesh activa</string>
+    <string name="reconnect_radio">Reconectar enlace</string>
+
+    <!-- Botón PTT y audio -->
+    <string name="ptt_hold_to_talk">MANTÉN PRESIONADO\nPARA HABLAR</string>
+    <string name="ptt_transmitting_label">TRANSMITIENDO\nSUELTA PARA ENVIAR</string>
+    <string name="ptt_receiving_label">RECIBIENDO AUDIO\nCANAL OCUPADO</string>
+    <string name="ptt_no_permission_label">ACTIVA PERMISOS\nPARA TRANSMITIR</string>
+    <string name="audio_speaker">Altavoz</string>
+    <string name="audio_earpiece">Audífonos</string>
+    <string name="audio_volume_label">Volumen</string>
+    <string name="cd_toggle_speaker">Cambiar salida entre altavoz y audífonos</string>
+    <string name="cd_volume_down">Bajar volumen</string>
+    <string name="cd_volume_up">Subir volumen</string>
+    <string name="cd_ptt_button">Botón Push To Talk, mantén presionado para grabar y transmitir voz</string>
+
+    <!-- Alertas instantáneas y chat offline -->
+    <string name="quick_alerts_title">ALERTAS INSTANTÁNEAS</string>
+    <string name="alert_rally">📍 Reunión aquí</string>
+    <string name="alert_copy">✅ Enterado</string>
+    <string name="alert_caution">⚠️ Atención</string>
+    <string name="text_message_hint">Mensaje corto en CH-%1$d…</string>
+    <string name="cd_send_message">Enviar mensaje de texto por canal offline</string>
+
+    <!-- Lista de nodos y señal -->
+    <string name="peers_sheet_title">Radios conectados en CH-%1$d</string>
+    <string name="peers_empty_title">Buscando radios cercanos…</string>
+    <string name="peers_empty_subtitle">Abre RadioLink Offline en otros teléfonos en el mismo canal (CH-%1$d). Se enlazarán automáticamente sin Internet mediante Bluetooth y Wi-Fi Direct.</string>
+    <string name="signal_excellent">Señal óptima</string>
+    <string name="signal_good">Señal buena</string>
+    <string name="signal_fair">Señal media</string>
+    <string name="signal_weak">Señal débil</string>
+    <string name="hop_direct">Enlace directo</string>
+    <string name="hop_mesh_relayed">Salto Mesh (%1$d)</string>
+
+    <!-- Historial de mensajes -->
+    <string name="history_title">Historial de transmisiones</string>
+    <string name="history_empty_title">Canal silencioso</string>
+    <string name="history_empty_subtitle">Aquí aparecerán las notas de voz, alertas rápidas y textos recibidos o enviados en este canal para volver a escucharlos.</string>
+    <string name="voice_clip_label">Nota de voz • %1$s</string>
+    <string name="cd_play_voice">Reproducir nota de voz</string>
+    <string name="cd_stop_voice">Detener reproducción</string>
+    <string name="badge_relayed">MESH +%1$d</string>
+    <string name="badge_self">TÚ</string>
+    <string name="badge_alert">ALERTA</string>
+
+    <!-- Asistente de permisos -->
+    <string name="permissions_wizard_title">Activar radio sin conexión</string>
+    <string name="permissions_wizard_subtitle">RadioLink Offline necesita permisos de Bluetooth, Wi-Fi cercano, ubicación y micrófono para enlazar teléfonos sin Internet ni señal celular.</string>
+    <string name="permissions_grant_one_tap">Conceder permisos en 1 toque</string>
+    <string name="permissions_open_settings">Abrir ajustes del sistema</string>
+    <string name="perm_audio_title">Micrófono (Push-To-Talk)</string>
+    <string name="perm_audio_desc">Graba tu voz comprimida para enviarla al canal.</string>
+    <string name="perm_bluetooth_title">Bluetooth cercano</string>
+    <string name="perm_bluetooth_desc">Descubre y conecta otros teléfonos automáticamente.</string>
+    <string name="perm_wifi_title">Dispositivos Wi-Fi cercanos</string>
+    <string name="perm_wifi_desc">Transfiere clips de voz con alta velocidad y alcance.</string>
+    <string name="perm_location_title">Ubicación para escaneo P2P</string>
+    <string name="perm_location_desc">Requerida por Android para detectar señales cercanas sin Internet.</string>
+    <string name="perm_granted">Activo</string>
+    <string name="perm_missing">Pendiente</string>
+
+    <!-- Retroalimentación / Errores -->
+    <string name="error_recording_too_short">Mantén presionado el botón para grabar voz.</string>
+    <string name="error_recording_failed">No se pudo iniciar el micrófono.</string>
+    <string name="error_playback_failed">No se pudo reproducir el audio.</string>
+    <string name="sent_no_peers_notice">Grabado localmente (sin radios conectados aún).</string>
+
+    <!-- Pestaña Radar y Brújula -->
+    <string name="tab_radio_chat">Radio y Chat</string>
+    <string name="tab_radar_compass">🧭 Radar y Brújula</string>
+    <string name="zone_label_title">MI ZONA / PISO</string>
+    <string name="zone_label_empty">Sin zona (toca para definir)</string>
+    <string name="edit_zone_title">Definir piso o zona actual</string>
+    <string name="edit_zone_hint">Ej. Planta Baja, Piso 2, Puerta Norte</string>
+    <string name="gps_status_locked">GPS SATELITAL ACTIVO</string>
+    <string name="gps_status_searching">MODO INTERIOR (SIN FIJACIÓN GPS)</string>
+    <string name="gps_status_no_perm">ACTIVA UBICACIÓN PARA GPS</string>
+    <string name="proximity_very_close">Muy cerca · &lt; 10m</string>
+    <string name="proximity_close">Cerca · 10-25m</string>
+    <string name="proximity_far">Lejos · &gt; 30m</string>
+    <string name="proximity_mode_indoor">RADAR INTERIOR · CALIENTE / FRÍO</string>
+    <string name="proximity_mode_gps">BRÚJULA SATELITAL OFFLINE</string>
+    <string name="beacon_button_label">🔔 Hacer Sonar Su Radio (Baliza)</string>
+    <string name="beacon_flash_toggle">Parpadear flash de cámara al localizar</string>
+    <string name="beacon_sent_notice">Baliza PING_LOCATE enviada a %1$s</string>
+    <string name="beacon_incoming_title">🔔 BALIZA DE LOCALIZACIÓN</string>
+    <string name="beacon_incoming_subtitle">%1$s está buscando tu radio</string>
+    <string name="beacon_stop_action">SILENCIAR</string>
+    <string name="radar_select_peer_hint">Selecciona un compañero conectado para rastrear</string>
+    <string name="radar_no_peers_title">Brújula lista · Sin compañeros en canal</string>
+    <string name="radar_no_peers_subtitle">Cuando otro teléfono se conecte en CH-%1$d, podrás ver su dirección física en la brújula, su proximidad en interiores o hacer sonar su baliza.</string>
+
+    <!-- Servicio Persistente, Arranque y Notificaciones -->
+    <string name="service_settings_title">Ajustes de Radio y Segundo Plano</string>
+    <string name="service_stop_action">Apagar Radio</string>
+    <string name="service_start_action">Encender Radio</string>
+    <string name="service_running_status">Servicio activo en segundo plano</string>
+    <string name="service_stopped_status">Radio apagada manualmente</string>
+    <string name="setting_boot_autostart_title">Iniciar radio automáticamente al encender el teléfono</string>
+    <string name="setting_boot_autostart_desc">Reactiva la escucha Mesh y el Walkie-Talkie tras reiniciar el dispositivo.</string>
+    <string name="setting_live_radio_title">Modo Radio en Vivo (auto-reproducir voz)</string>
+    <string name="setting_live_radio_desc">Reproduce notas de voz automáticamente al recibirlas incluso con la pantalla apagada.</string>
+    <string name="setting_battery_opt_button">Optimizar batería (No cerrar en segundo plano)</string>
+    <string name="setting_battery_opt_done">Batería optimizada · Sin cierres en segundo plano</string>
+    <string name="perm_notifications_title">Notificaciones emergentes</string>
+    <string name="perm_notifications_desc">Avisa de mensajes y audios instantáneos aunque cierres la ventana.</string>
+    <string name="notif_channel_service_name">Servicio RadioLink Activo</string>
+    <string name="notif_channel_alerts_name">Mensajes y Audios RadioLink</string>
+
+    <!-- Mapa Offline OSMDroid y Pines de Reunión -->
+    <string name="subtab_compass_radar">🧭 Brújula / Radar</string>
+    <string name="subtab_offline_map">🗺️ Mapa Offline</string>
+    <string name="map_save_offline_button">📥 Guardar Mapa de Esta Zona Offline</string>
+    <string name="map_saving_progress">Descargando zona (Zoom 13–17): %1$d%%</string>
+    <string name="map_saved_success">Mapa guardado en caché offline (Zoom 13–17)</string>
+    <string name="map_save_failed">Sin conexión para descargar mapas. Conéctate a Wi-Fi para guardar esta zona.</string>
+    <string name="map_long_press_hint">Mantén presionado el mapa para colocar un 📍 Pin de Reunión</string>
+    <string name="map_pin_dialog_title">📍 Colocar Pin de Reunión</string>
+    <string name="map_pin_label_hint">Ej. Punto de encuentro, Salida Sur</string>
+    <string name="map_pin_send_action">Enviar Pin al canal</string>
+    <string name="map_recenter_cd">Centrar mapa en mi GPS</string>
+    <string name="map_toggle_theme_cd">Alternar estilo oscuro o claro del mapa</string>
+    <string name="map_pin_received_notice">📍 %1$s compartió un Pin: %2$s</string>
+    <string name="map_pin_sent_notice">📍 Pin de Reunión enviado al canal CH-%1$d</string>
+
+    <!-- Actualizaciones desde GitHub Releases -->
+    <string name="update_section_title">Actualizaciones de la App</string>
+    <string name="update_current_version">Versión instalada: v%1$s</string>
+    <string name="update_repo_label">Repositorio de GitHub (usuario/repo)</string>
+    <string name="update_check_button">🔄 Buscar actualizaciones</string>
+    <string name="update_checking">Comprobando GitHub Releases…</string>
+    <string name="update_up_to_date">Ya tienes la última versión (v%1$s).</string>
+    <string name="update_available_banner">Nueva versión disponible: v%1$s</string>
+    <string name="update_now_button">⬇️ Actualizar Ahora</string>
+    <string name="update_install_ready_button">📦 Instalar APK</string>
+    <string name="update_downloading_progress">Descargando actualización: %1$d%%</string>
+    <string name="update_installer_launched">Instalador de Android abierto. Confirma para actualizar.</string>
+    <string name="update_needs_install_permission">Activa \"Permitir desde esta fuente\" y vuelve a la app para instalar.</string>
+</resources>

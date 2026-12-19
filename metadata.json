@@ -1,0 +1,6 @@
+{
+  "name": "RadioLink Offline",
+  "description": "Walkie-Talkie y comunicador táctico sin Internet mediante Google Nearby Connections API, audio Push-To-Talk y retransmisión Mesh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

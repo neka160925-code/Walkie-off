@@ -1,0 +1,84 @@
+package com.example.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import com.example.model.AppTab
+import com.example.model.ChatTarget
+import com.example.model.ConnectedPeer
+import com.example.model.QuickAlertType
+import com.example.model.RadioMessage
+import com.example.model.RadioUiState
+import com.example.service.RadioRuntimeController
+import kotlinx.coroutines.flow.StateFlow
+
+class RadioViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val controller = RadioRuntimeController.getInstance(application)
+
+    val uiState: StateFlow<RadioUiState> = controller.uiState
+
+    fun setUiForeground(foreground: Boolean) = controller.setUiForeground(foreground)
+
+    fun refreshPermissionsState() = controller.refreshPermissionsState()
+
+    fun selectTab(tab: AppTab) = controller.selectTab(tab)
+
+    fun selectRadarPeer(peer: ConnectedPeer) = controller.selectRadarPeer(peer)
+
+    fun selectChannel(channel: Int) = controller.selectChannel(channel)
+
+    fun updateCallsign(newCallsign: String) = controller.updateCallsign(newCallsign)
+
+    fun updateZoneLabel(newZone: String) = controller.updateZoneLabel(newZone)
+
+    fun toggleSpeakerphone() = controller.toggleSpeakerphone()
+
+    fun setVolumeLevel(level: Float) = controller.setVolumeLevel(level)
+
+    fun toggleBeaconFlash(enabled: Boolean) = controller.toggleBeaconFlash(enabled)
+
+    fun setAutoStartOnBoot(enabled: Boolean) = controller.setAutoStartOnBoot(enabled)
+
+    fun setLiveRadioAutoPlay(enabled: Boolean) = controller.setLiveRadioAutoPlay(enabled)
+
+    fun updateGitHubRepository(repo: String) = controller.updateGitHubRepository(repo)
+
+    fun checkForAppUpdate() = controller.checkForAppUpdate(silent = false)
+
+    fun downloadAndInstallUpdate() = controller.downloadAndInstallUpdate()
+
+    fun retryPendingApkInstallIfPermitted() = controller.retryPendingApkInstallIfPermitted()
+
+    fun dismissUpdateBanner() = controller.dismissUpdateBanner()
+
+    fun startRadioService() = controller.requestStartRadioService()
+
+    fun stopRadioService() = controller.requestStopRadioService()
+
+    fun reconnectRadio() = controller.reconnectRadio()
+
+    fun selectChatTarget(target: ChatTarget) = controller.selectChatTarget(target)
+
+    fun selectPeerForPrivateChat(peer: ConnectedPeer) = controller.selectPeerForPrivateChat(peer)
+
+    fun sendBeaconToSelectedPeer() = controller.sendBeaconToSelectedPeer()
+
+    fun shareMapPin(latitude: Double, longitude: Double, label: String) =
+        controller.shareMapPin(latitude, longitude, label)
+
+    fun removeMapPin(pinId: String) = controller.removeMapPin(pinId)
+
+    fun stopIncomingBeacon() = controller.stopIncomingBeacon()
+
+    fun onPttPressed(): Boolean = controller.onPttPressed()
+
+    fun onPttReleased() = controller.onPttReleased()
+
+    fun sendQuickAlert(alertType: QuickAlertType) = controller.sendQuickAlert(alertType)
+
+    fun sendTextMessage(rawText: String) = controller.sendTextMessage(rawText)
+
+    fun togglePlayVoiceMessage(message: RadioMessage) = controller.togglePlayVoiceMessage(message)
+
+    fun dismissNotice() = controller.dismissNotice()
+}

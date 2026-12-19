@@ -1,0 +1,1018 @@
+package com.example.service
+
+import android.content.Context
+import com.example.R
+import com.example.audio.RadioAudioEngine
+import com.example.data.LocalHistoryStore
+import com.example.data.UserPreferencesRepository
+import com.example.location.TacticalSensorLocationEngine
+import com.example.model.AppTab
+import com.example.model.ChatTarget
+import com.example.model.ConnectedPeer
+import com.example.model.ConnectionStatus
+import com.example.model.DeliveryStatus
+import com.example.model.IncomingBeaconState
+import com.example.model.MessageType
+import com.example.model.QuickAlertType
+import com.example.model.RadioMessage
+import com.example.model.RadioUiState
+import com.example.model.SharedMapPin
+import com.example.nearby.MeshEvent
+import com.example.nearby.NearbyMeshManager
+import com.example.permissions.PermissionHelper
+import com.example.update.ApkDownloadResult
+import com.example.update.ApkInstallResult
+import com.example.update.AppUpdater
+import com.example.update.UpdateCheckResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+class RadioRuntimeController private constructor(private val appContext: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val preferencesRepo = UserPreferencesRepository(appContext)
+    private val historyStore = LocalHistoryStore(appContext)
+    private val meshManager = NearbyMeshManager(appContext, historyStore.voiceClipsDir)
+    private val audioEngine = RadioAudioEngine(appContext, historyStore.voiceClipsDir)
+    private val sensorLocationEngine = TacticalSensorLocationEngine(appContext)
+
+    private val _uiState = MutableStateFlow(RadioUiState())
+    val uiState: StateFlow<RadioUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var isUiForeground: Boolean = false
+    private var activePttMessageId: String? = null
+    private var radioStartedForChannel: Int? = null
+    private var isInitialized = false
+    private var userExplicitlyStopped = false
+    private var pendingInstallAfterPermission = false
+
+    init {
+        RadioNotificationHelper.ensureChannels(appContext)
+        refreshPermissionsState()
+        observeDataAndEngines()
+    }
+
+    private fun observeDataAndEngines() {
+        scope.launch {
+            val nodeId = preferencesRepo.ensureNodeIdentity()
+            val prefs = preferencesRepo.readCurrentPreferences()
+            userExplicitlyStopped = prefs.userStoppedRadio
+            val storedHistory = historyStore.loadMessages()
+            _uiState.update {
+                it.copy(
+                    localNodeId = nodeId,
+                    callsign = prefs.callsign,
+                    zoneLabel = prefs.zoneLabel,
+                    selectedChannel = prefs.selectedChannel,
+                    useSpeakerphone = prefs.useSpeakerphone,
+                    volumeLevel = prefs.volumeLevel,
+                    beaconFlashEnabled = prefs.beaconFlashEnabled,
+                    autoStartOnBoot = prefs.autoStartOnBoot,
+                    liveRadioAutoPlay = prefs.liveRadioAutoPlay,
+                    updateRepo = prefs.updateRepo,
+                    messages = storedHistory
+                )
+            }
+            isInitialized = true
+            if (!userExplicitlyStopped && PermissionHelper.hasCoreRadioPermissions(appContext)) {
+                MeshRadioService.start(appContext)
+            }
+            checkForAppUpdate(silent = true)
+        }
+
+        scope.launch {
+            preferencesRepo.preferencesFlow.collect { prefs ->
+                val channelChanged = _uiState.value.selectedChannel != prefs.selectedChannel
+                userExplicitlyStopped = prefs.userStoppedRadio
+                audioEngine.updateAudioOutput(prefs.useSpeakerphone, prefs.volumeLevel)
+                meshManager.updateLocalPresence(
+                    zoneLabel = prefs.zoneLabel,
+                    geoFix = _uiState.value.localGeoFix,
+                    broadcastNow = _uiState.value.zoneLabel != prefs.zoneLabel
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        localNodeId = prefs.nodeId.ifBlank { state.localNodeId },
+                        callsign = prefs.callsign,
+                        zoneLabel = prefs.zoneLabel,
+                        selectedChannel = prefs.selectedChannel,
+                        useSpeakerphone = prefs.useSpeakerphone,
+                        volumeLevel = prefs.volumeLevel,
+                        beaconFlashEnabled = prefs.beaconFlashEnabled,
+                        autoStartOnBoot = prefs.autoStartOnBoot,
+                        liveRadioAutoPlay = prefs.liveRadioAutoPlay,
+                        updateRepo = prefs.updateRepo,
+                        activeChatTarget = if (channelChanged) {
+                            ChatTarget.ChannelBroadcast
+                        } else {
+                            state.activeChatTarget
+                        },
+                        selectedRadarPeerNodeId = if (channelChanged) null else state.selectedRadarPeerNodeId
+                    )
+                }
+                if (isInitialized && channelChanged && _uiState.value.isServiceRunning) {
+                    ensureMeshEnginesRunning(forceRestart = true)
+                }
+            }
+        }
+
+        scope.launch {
+            sensorLocationEngine.localGeoFix.collect { fix ->
+                meshManager.updateLocalPresence(
+                    zoneLabel = _uiState.value.zoneLabel,
+                    geoFix = fix,
+                    broadcastNow = false
+                )
+                _uiState.update { it.copy(localGeoFix = fix) }
+            }
+        }
+
+        scope.launch {
+            sensorLocationEngine.azimuthDegrees.collect { deg ->
+                _uiState.update { it.copy(deviceAzimuthDegrees = deg) }
+            }
+        }
+
+        scope.launch {
+            sensorLocationEngine.hasCompassSensor.collect { available ->
+                _uiState.update { it.copy(hasCompassSensor = available) }
+            }
+        }
+
+        scope.launch {
+            meshManager.peers.collect { peers ->
+                _uiState.update { state ->
+                    val currentSelectedId = state.selectedRadarPeerNodeId
+                    val validSelectedId = if (peers.any { it.nodeId == currentSelectedId }) {
+                        currentSelectedId
+                    } else {
+                        peers.firstOrNull()?.nodeId
+                    }
+                    state.copy(
+                        connectedPeers = peers,
+                        selectedRadarPeerNodeId = validSelectedId,
+                        connectionStatus = computeConnectionStatus(
+                            permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
+                            isTransmitting = state.isTransmitting,
+                            isReceiving = state.activeReceiverName != null,
+                            peersCount = peers.size,
+                            isRadioActive = meshManager.isRadioActive.value
+                        )
+                    )
+                }
+            }
+        }
+
+        scope.launch {
+            meshManager.isRadioActive.collect { active ->
+                _uiState.update { state ->
+                    state.copy(
+                        engineNearbyActive = active,
+                        connectionStatus = computeConnectionStatus(
+                            permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
+                            isTransmitting = state.isTransmitting,
+                            isReceiving = state.activeReceiverName != null,
+                            peersCount = state.connectedPeers.size,
+                            isRadioActive = active
+                        )
+                    )
+                }
+            }
+        }
+
+        scope.launch {
+            meshManager.isLanNsdActive.collect { active ->
+                _uiState.update { it.copy(engineLanNsdActive = active) }
+            }
+        }
+
+        scope.launch {
+            meshManager.isWifiAwareActive.collect { active ->
+                _uiState.update { it.copy(engineWifiAwareActive = active) }
+            }
+        }
+
+        scope.launch {
+            audioEngine.waveformSamples.collect { samples ->
+                _uiState.update { it.copy(waveformSamples = samples) }
+            }
+        }
+
+        scope.launch {
+            audioEngine.recordingDurationMs.collect { duration ->
+                _uiState.update { it.copy(recordingDurationMs = duration) }
+            }
+        }
+
+        scope.launch {
+            audioEngine.playingMessageId.collect { playingId ->
+                _uiState.update { state ->
+                    val receiver = if (playingId == null) null else state.activeReceiverName
+                    state.copy(
+                        playingMessageId = playingId,
+                        activeReceiverName = receiver,
+                        connectionStatus = computeConnectionStatus(
+                            permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
+                            isTransmitting = state.isTransmitting,
+                            isReceiving = receiver != null,
+                            peersCount = state.connectedPeers.size,
+                            isRadioActive = meshManager.isRadioActive.value
+                        )
+                    )
+                }
+            }
+        }
+
+        scope.launch {
+            audioEngine.playbackProgress.collect { progress ->
+                _uiState.update { it.copy(playbackProgress = progress) }
+            }
+        }
+
+        scope.launch {
+            meshManager.events.collect { event ->
+                when (event) {
+                    is MeshEvent.IncomingMessage -> handleIncomingMessage(event.message, event.shouldAutoPlay)
+                    is MeshEvent.DeliveryAckReceived -> markMessageDelivered(event.messageId)
+                    is MeshEvent.MessageRelayed -> {
+                        _uiState.update { it.copy(meshRelayedCount = it.meshRelayedCount + 1) }
+                    }
+                    is MeshEvent.LocateBeaconReceived -> {
+                        handleIncomingLocateBeacon(event.senderName, event.flashEnabled)
+                    }
+                    is MeshEvent.MapPinReceived -> {
+                        handleIncomingMapPin(event.pin)
+                    }
+                    is MeshEvent.Error -> showTransientNotice(event.reason)
+                }
+            }
+        }
+    }
+
+    fun setUiForeground(foreground: Boolean) {
+        isUiForeground = foreground
+        if (foreground) {
+            sensorLocationEngine.startCompassSensor()
+            refreshPermissionsState()
+        } else {
+            // Save battery on magnetic compass when UI is closed; keep radio & GPS presence alive in service
+            sensorLocationEngine.stopCompassSensor()
+        }
+    }
+
+    fun openFromNotification(channel: Int?, privateNodeId: String?, privateCallsign: String?) {
+        _uiState.update { state ->
+            val target = if (!privateNodeId.isNullOrBlank() && !privateCallsign.isNullOrBlank()) {
+                ChatTarget.PrivatePeer(nodeId = privateNodeId, callsign = privateCallsign)
+            } else {
+                state.activeChatTarget
+            }
+            state.copy(
+                selectedTab = AppTab.RADIO_CHAT,
+                activeChatTarget = target
+            )
+        }
+        if (channel != null && channel in 1..5 && channel != _uiState.value.selectedChannel) {
+            selectChannel(channel)
+        }
+    }
+
+    fun onServiceStarted() {
+        _uiState.update { it.copy(isServiceRunning = true) }
+        scope.launch {
+            if (!isInitialized) {
+                val nodeId = preferencesRepo.ensureNodeIdentity()
+                val prefs = preferencesRepo.readCurrentPreferences()
+                _uiState.update {
+                    it.copy(
+                        localNodeId = nodeId,
+                        callsign = prefs.callsign,
+                        zoneLabel = prefs.zoneLabel,
+                        selectedChannel = prefs.selectedChannel,
+                        liveRadioAutoPlay = prefs.liveRadioAutoPlay,
+                        autoStartOnBoot = prefs.autoStartOnBoot
+                    )
+                }
+                isInitialized = true
+            }
+            preferencesRepo.setUserStoppedRadio(false)
+            userExplicitlyStopped = false
+            refreshPermissionsState(autoStartService = false)
+            ensureMeshEnginesRunning(forceRestart = false)
+        }
+    }
+
+    fun onServiceStoppedExplicitly() {
+        userExplicitlyStopped = true
+        radioStartedForChannel = null
+        meshManager.stopRadio()
+        sensorLocationEngine.stopGpsSatelliteUpdates()
+        stopIncomingBeacon()
+        scope.launch {
+            preferencesRepo.setUserStoppedRadio(true)
+        }
+        _uiState.update { state ->
+            state.copy(
+                isServiceRunning = false,
+                engineNearbyActive = false,
+                engineLanNsdActive = false,
+                engineWifiAwareActive = false,
+                connectedPeers = emptyList(),
+                connectionStatus = ConnectionStatus.OFFLINE
+            )
+        }
+    }
+
+    fun requestStartRadioService() {
+        userExplicitlyStopped = false
+        scope.launch { preferencesRepo.setUserStoppedRadio(false) }
+        if (PermissionHelper.hasCoreRadioPermissions(appContext)) {
+            MeshRadioService.start(appContext)
+        } else {
+            showTransientNotice("Activa los permisos requeridos para encender el radio.")
+        }
+    }
+
+    fun requestStopRadioService() {
+        MeshRadioService.stop(appContext)
+    }
+
+    fun refreshPermissionsState(autoStartService: Boolean = true) {
+        val missing = PermissionHelper.getMissingPermissions(appContext)
+        val audioOk = PermissionHelper.isAudioGranted(appContext)
+        val btOk = PermissionHelper.isBluetoothGranted(appContext)
+        val wifiOk = PermissionHelper.isNearbyWifiGranted(appContext)
+        val locOk = PermissionHelper.isLocationGranted(appContext)
+        val notifOk = PermissionHelper.isNotificationsGranted(appContext)
+        val batteryIgnored = PermissionHelper.isIgnoringBatteryOptimizations(appContext)
+        val allGranted = missing.isEmpty()
+        val coreReady = PermissionHelper.hasCoreRadioPermissions(appContext)
+
+        if (locOk) {
+            sensorLocationEngine.startGpsSatelliteUpdates()
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                allPermissionsGranted = allGranted,
+                missingPermissions = missing,
+                permissionAudioGranted = audioOk,
+                permissionBluetoothGranted = btOk,
+                permissionWifiGranted = wifiOk,
+                permissionLocationGranted = locOk,
+                permissionNotificationsGranted = notifOk,
+                isBatteryOptimizationIgnored = batteryIgnored,
+                connectionStatus = computeConnectionStatus(
+                    permissionsGranted = coreReady,
+                    isTransmitting = state.isTransmitting,
+                    isReceiving = state.activeReceiverName != null,
+                    peersCount = state.connectedPeers.size,
+                    isRadioActive = meshManager.isRadioActive.value
+                )
+            )
+        }
+
+        if (autoStartService && coreReady && isInitialized && !userExplicitlyStopped) {
+            if (!_uiState.value.isServiceRunning) {
+                MeshRadioService.start(appContext)
+            } else {
+                ensureMeshEnginesRunning(forceRestart = false)
+            }
+        }
+    }
+
+    fun reconnectRadio() {
+        refreshPermissionsState(autoStartService = false)
+        if (PermissionHelper.hasCoreRadioPermissions(appContext)) {
+            userExplicitlyStopped = false
+            scope.launch { preferencesRepo.setUserStoppedRadio(false) }
+            if (!_uiState.value.isServiceRunning) {
+                MeshRadioService.start(appContext)
+            } else {
+                ensureMeshEnginesRunning(forceRestart = true)
+            }
+        }
+    }
+
+    private fun ensureMeshEnginesRunning(forceRestart: Boolean) {
+        val state = _uiState.value
+        if (!PermissionHelper.hasCoreRadioPermissions(appContext) || state.localNodeId.isBlank()) return
+        if (!forceRestart && radioStartedForChannel == state.selectedChannel && meshManager.isRadioActive.value) {
+            return
+        }
+        radioStartedForChannel = state.selectedChannel
+        meshManager.updateLocalPresence(state.zoneLabel, state.localGeoFix, broadcastNow = false)
+        meshManager.startRadio(
+            nodeId = state.localNodeId,
+            callsign = state.callsign,
+            channel = state.selectedChannel
+        )
+    }
+
+    fun selectTab(tab: AppTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectRadarPeer(peer: ConnectedPeer) {
+        _uiState.update { it.copy(selectedRadarPeerNodeId = peer.nodeId) }
+    }
+
+    fun selectChannel(channel: Int) {
+        val validChannel = channel.coerceIn(1, 5)
+        if (_uiState.value.selectedChannel == validChannel) return
+        scope.launch {
+            preferencesRepo.setSelectedChannel(validChannel)
+        }
+    }
+
+    fun updateCallsign(newCallsign: String) {
+        val cleaned = newCallsign.trim().replace("|", "").take(22)
+        if (cleaned.isBlank()) return
+        scope.launch {
+            preferencesRepo.setCallsign(cleaned)
+            meshManager.updateCallsign(cleaned)
+        }
+    }
+
+    fun updateZoneLabel(newZone: String) {
+        val cleaned = newZone.trim().take(28)
+        scope.launch {
+            preferencesRepo.setZoneLabel(cleaned)
+            meshManager.updateLocalPresence(
+                zoneLabel = cleaned,
+                geoFix = _uiState.value.localGeoFix,
+                broadcastNow = true
+            )
+        }
+    }
+
+    fun toggleSpeakerphone() {
+        val next = !_uiState.value.useSpeakerphone
+        scope.launch { preferencesRepo.setUseSpeakerphone(next) }
+    }
+
+    fun setVolumeLevel(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        audioEngine.updateAudioOutput(_uiState.value.useSpeakerphone, clamped)
+        _uiState.update { it.copy(volumeLevel = clamped) }
+        scope.launch { preferencesRepo.setVolumeLevel(clamped) }
+    }
+
+    fun toggleBeaconFlash(enabled: Boolean) {
+        scope.launch { preferencesRepo.setBeaconFlashEnabled(enabled) }
+    }
+
+    fun setAutoStartOnBoot(enabled: Boolean) {
+        scope.launch { preferencesRepo.setAutoStartOnBoot(enabled) }
+    }
+
+    fun setLiveRadioAutoPlay(enabled: Boolean) {
+        scope.launch { preferencesRepo.setLiveRadioAutoPlay(enabled) }
+    }
+
+    fun updateGitHubRepository(repo: String) {
+        val clean = AppUpdater.sanitizeRepository(repo)
+        scope.launch {
+            preferencesRepo.setUpdateRepo(clean)
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (_uiState.value.isCheckingUpdate || _uiState.value.isDownloadingUpdate) return
+        val repo = _uiState.value.updateRepo
+        scope.launch {
+            if (!silent) {
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = true,
+                        updateStatusMessage = appContext.getString(R.string.update_checking)
+                    )
+                }
+            }
+            when (val result = AppUpdater.checkForUpdate(repository = repo)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update { state ->
+                        val sameVersion = state.availableUpdate?.versionName == result.release.versionName
+                        state.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = result.release,
+                            downloadedApkPath = if (sameVersion) state.downloadedApkPath else null,
+                            updateStatusMessage = appContext.getString(
+                                R.string.update_available_banner,
+                                result.release.versionName
+                            )
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            downloadedApkPath = null,
+                            updateStatusMessage = if (silent) {
+                                it.updateStatusMessage
+                            } else {
+                                appContext.getString(R.string.update_up_to_date, result.currentVersion)
+                            }
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = if (silent) it.updateStatusMessage else result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val state = _uiState.value
+        if (state.isDownloadingUpdate) return
+        val release = state.availableUpdate ?: return
+
+        val existingPath = state.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val existingFile = File(existingPath)
+            if (existingFile.exists() && existingFile.length() > 0L) {
+                launchApkInstaller(existingFile)
+                return
+            }
+        }
+
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = 0,
+                    updateStatusMessage = appContext.getString(R.string.update_downloading_progress, 0)
+                )
+            }
+
+            when (val result = AppUpdater.downloadApkToCache(
+                context = appContext,
+                release = release,
+                onProgress = { percent ->
+                    _uiState.update {
+                        it.copy(
+                            updateDownloadProgress = percent,
+                            updateStatusMessage = appContext.getString(
+                                R.string.update_downloading_progress,
+                                percent
+                            )
+                        )
+                    }
+                }
+            )) {
+                is ApkDownloadResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 100,
+                            downloadedApkPath = result.apkFile.absolutePath
+                        )
+                    }
+                    launchApkInstaller(result.apkFile)
+                }
+                is ApkDownloadResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 0,
+                            updateStatusMessage = result.message
+                        )
+                    }
+                    showTransientNotice(result.message)
+                }
+            }
+        }
+    }
+
+    fun retryPendingApkInstallIfPermitted() {
+        if (!pendingInstallAfterPermission) return
+        val apkPath = _uiState.value.downloadedApkPath ?: return
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) {
+            pendingInstallAfterPermission = false
+            return
+        }
+        if (AppUpdater.canRequestPackageInstalls(appContext)) {
+            pendingInstallAfterPermission = false
+            launchApkInstaller(apkFile)
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        when (val result = AppUpdater.installDownloadedApk(appContext, apkFile)) {
+            ApkInstallResult.InstallerLaunched -> {
+                pendingInstallAfterPermission = false
+                val msg = appContext.getString(R.string.update_installer_launched)
+                _uiState.update { it.copy(updateStatusMessage = msg) }
+                showTransientNotice(msg)
+            }
+            ApkInstallResult.NeedsInstallPermission -> {
+                pendingInstallAfterPermission = true
+                val msg = appContext.getString(R.string.update_needs_install_permission)
+                _uiState.update { it.copy(updateStatusMessage = msg) }
+                showTransientNotice(msg)
+            }
+            is ApkInstallResult.Error -> {
+                pendingInstallAfterPermission = false
+                _uiState.update { it.copy(updateStatusMessage = result.message) }
+                showTransientNotice(result.message)
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(availableUpdate = null) }
+    }
+
+    fun selectChatTarget(target: ChatTarget) {
+        _uiState.update { it.copy(activeChatTarget = target) }
+    }
+
+    fun selectPeerForPrivateChat(peer: ConnectedPeer) {
+        _uiState.update {
+            it.copy(
+                activeChatTarget = ChatTarget.PrivatePeer(
+                    nodeId = peer.nodeId,
+                    callsign = peer.callsign
+                )
+            )
+        }
+    }
+
+    fun sendBeaconToSelectedPeer() {
+        val state = _uiState.value
+        val targetPeer = state.selectedRadarPeer ?: return
+        val messageId = UUID.randomUUID().toString()
+        val sent = meshManager.sendPingLocate(
+            messageId = messageId,
+            targetNodeId = targetPeer.nodeId,
+            flashEnabled = state.beaconFlashEnabled
+        )
+        audioEngine.playAlertBeep()
+        if (sent) {
+            showTransientNotice(appContext.getString(R.string.beacon_sent_notice, targetPeer.callsign))
+        }
+    }
+
+    fun shareMapPin(latitude: Double, longitude: Double, rawLabel: String) {
+        val state = _uiState.value
+        val label = rawLabel.trim().ifBlank { "Punto de Reunión" }.take(32)
+        val pin = SharedMapPin(
+            pinId = UUID.randomUUID().toString(),
+            senderId = state.localNodeId,
+            senderName = state.callsign,
+            channel = state.selectedChannel,
+            label = label,
+            latitude = latitude,
+            longitude = longitude,
+            timestamp = System.currentTimeMillis(),
+            hopCount = 0
+        )
+        _uiState.update { current ->
+            current.copy(sharedMapPins = (current.sharedMapPins + pin).takeLast(30))
+        }
+        meshManager.sendMapPin(pin)
+        audioEngine.playAlertBeep()
+        showTransientNotice(appContext.getString(R.string.map_pin_sent_notice, state.selectedChannel))
+    }
+
+    fun removeMapPin(pinId: String) {
+        _uiState.update { state ->
+            state.copy(sharedMapPins = state.sharedMapPins.filterNot { it.pinId == pinId })
+        }
+    }
+
+    private fun handleIncomingMapPin(pin: SharedMapPin) {
+        _uiState.update { state ->
+            if (state.sharedMapPins.any { it.pinId == pin.pinId }) {
+                state
+            } else {
+                state.copy(sharedMapPins = (state.sharedMapPins + pin).takeLast(30))
+            }
+        }
+        audioEngine.playRxChirp()
+        val notice = appContext.getString(R.string.map_pin_received_notice, pin.senderName, pin.label)
+        if (isUiForeground) {
+            showTransientNotice(notice)
+        } else {
+            val alertMessage = RadioMessage(
+                messageId = pin.pinId,
+                senderId = pin.senderId,
+                senderName = pin.senderName,
+                channel = pin.channel,
+                type = MessageType.ALERT,
+                text = "📍 Pin de Reunión: ${pin.label}",
+                timestamp = pin.timestamp,
+                hopCount = pin.hopCount,
+                isFromMe = false
+            )
+            RadioNotificationHelper.showIncomingMessageNotification(appContext, alertMessage)
+        }
+    }
+
+    fun stopIncomingBeacon() {
+        audioEngine.stopBeaconSiren()
+        sensorLocationEngine.stopBeaconFlashAndVibration()
+        _uiState.update { it.copy(incomingBeacon = null) }
+    }
+
+    fun onPttPressed(): Boolean {
+        val state = _uiState.value
+        if (!state.permissionAudioGranted) {
+            showTransientNotice(appContext.getString(R.string.ptt_no_permission_label).replace("\n", " "))
+            return false
+        }
+        if (state.isTransmitting) return true
+
+        val messageId = UUID.randomUUID().toString()
+        audioEngine.playTxStartBeep()
+
+        val started = audioEngine.startRecording(messageId)
+        if (!started) {
+            showTransientNotice(appContext.getString(R.string.error_recording_failed))
+            return false
+        }
+
+        activePttMessageId = messageId
+        _uiState.update {
+            it.copy(
+                isTransmitting = true,
+                activeReceiverName = null,
+                connectionStatus = ConnectionStatus.TRANSMITTING
+            )
+        }
+        return true
+    }
+
+    fun onPttReleased() {
+        if (!_uiState.value.isTransmitting) return
+
+        val messageId = activePttMessageId ?: UUID.randomUUID().toString()
+        activePttMessageId = null
+
+        val result = audioEngine.stopRecording()
+        audioEngine.playRogerBeep()
+
+        val state = _uiState.value
+        _uiState.update {
+            it.copy(
+                isTransmitting = false,
+                connectionStatus = computeConnectionStatus(
+                    permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
+                    isTransmitting = false,
+                    isReceiving = it.activeReceiverName != null,
+                    peersCount = it.connectedPeers.size,
+                    isRadioActive = meshManager.isRadioActive.value
+                )
+            )
+        }
+
+        if (result == null) {
+            showTransientNotice(appContext.getString(R.string.error_recording_too_short))
+            return
+        }
+
+        val (targetId, targetName) = extractTarget(state.activeChatTarget)
+        val message = RadioMessage(
+            messageId = messageId,
+            senderId = state.localNodeId,
+            senderName = state.callsign,
+            channel = state.selectedChannel,
+            targetId = targetId,
+            targetName = targetName,
+            type = MessageType.VOICE,
+            text = "",
+            audioFilePath = result.file.absolutePath,
+            durationMs = result.durationMs,
+            timestamp = System.currentTimeMillis(),
+            hopCount = 0,
+            isFromMe = true,
+            deliveryStatus = DeliveryStatus.SENT
+        )
+
+        appendAndPersistMessage(message)
+        val sentToPeers = meshManager.sendVoiceFile(message, result.file)
+        if (!sentToPeers) {
+            showTransientNotice(appContext.getString(R.string.sent_no_peers_notice))
+        }
+    }
+
+    fun sendQuickAlert(alertType: QuickAlertType) {
+        val state = _uiState.value
+        audioEngine.playAlertBeep()
+
+        val (targetId, targetName) = extractTarget(state.activeChatTarget)
+        val message = RadioMessage(
+            messageId = UUID.randomUUID().toString(),
+            senderId = state.localNodeId,
+            senderName = state.callsign,
+            channel = state.selectedChannel,
+            targetId = targetId,
+            targetName = targetName,
+            type = MessageType.ALERT,
+            text = alertType.label,
+            alertType = alertType,
+            timestamp = System.currentTimeMillis(),
+            hopCount = 0,
+            isFromMe = true,
+            deliveryStatus = DeliveryStatus.SENT
+        )
+
+        appendAndPersistMessage(message)
+        meshManager.sendQuickAlert(message)
+    }
+
+    fun sendTextMessage(rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return
+
+        val state = _uiState.value
+        val (targetId, targetName) = extractTarget(state.activeChatTarget)
+        val message = RadioMessage(
+            messageId = UUID.randomUUID().toString(),
+            senderId = state.localNodeId,
+            senderName = state.callsign,
+            channel = state.selectedChannel,
+            targetId = targetId,
+            targetName = targetName,
+            type = MessageType.TEXT,
+            text = trimmed,
+            timestamp = System.currentTimeMillis(),
+            hopCount = 0,
+            isFromMe = true,
+            deliveryStatus = DeliveryStatus.SENT
+        )
+
+        appendAndPersistMessage(message)
+        meshManager.sendTextMessage(message)
+    }
+
+    fun togglePlayVoiceMessage(message: RadioMessage) {
+        val path = message.audioFilePath ?: return
+        if (_uiState.value.isTransmitting) return
+        audioEngine.playVoiceClip(message.messageId, path)
+    }
+
+    fun dismissNotice() {
+        _uiState.update { it.copy(statusBannerMessage = null) }
+    }
+
+    private fun handleIncomingLocateBeacon(senderName: String, flashEnabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                incomingBeacon = IncomingBeaconState(
+                    senderName = senderName,
+                    flashActive = flashEnabled
+                )
+            )
+        }
+        if (!isUiForeground) {
+            RadioNotificationHelper.showIncomingBeaconNotification(appContext, senderName)
+        }
+        sensorLocationEngine.startBeaconFlashAndVibration(
+            enableFlash = flashEnabled,
+            durationMs = 6500L
+        )
+        audioEngine.startBeaconSiren(durationMs = 6500L) {
+            sensorLocationEngine.stopBeaconFlashAndVibration()
+            _uiState.update { it.copy(incomingBeacon = null) }
+        }
+    }
+
+    private fun handleIncomingMessage(message: RadioMessage, shouldAutoPlay: Boolean) {
+        appendAndPersistMessage(message)
+
+        // Pop IMPORTANCE_HIGH heads-up notification whenever UI is closed/backgrounded
+        if (!isUiForeground) {
+            RadioNotificationHelper.showIncomingMessageNotification(appContext, message)
+        }
+
+        val liveAutoPlay = _uiState.value.liveRadioAutoPlay
+        when (message.type) {
+            MessageType.VOICE -> {
+                audioEngine.playRxChirp()
+                if (shouldAutoPlay && liveAutoPlay && !_uiState.value.isTransmitting && message.audioFilePath != null) {
+                    _uiState.update {
+                        it.copy(
+                            activeReceiverName = message.senderName,
+                            connectionStatus = ConnectionStatus.RECEIVING
+                        )
+                    }
+                    audioEngine.playVoiceClip(message.messageId, message.audioFilePath) {
+                        _uiState.update { it.copy(activeReceiverName = null) }
+                    }
+                }
+            }
+            MessageType.ALERT -> {
+                audioEngine.playAlertBeep()
+                if (isUiForeground) {
+                    showTransientNotice("${message.senderName}: ${message.text}")
+                }
+            }
+            MessageType.TEXT -> {
+                if (isUiForeground) {
+                    audioEngine.playRxChirp()
+                }
+            }
+        }
+    }
+
+    private fun markMessageDelivered(messageId: String) {
+        var updatedList: List<RadioMessage>? = null
+        _uiState.update { state ->
+            val next = state.messages.map { msg ->
+                if (msg.messageId == messageId) {
+                    msg.copy(
+                        deliveryStatus = DeliveryStatus.DELIVERED,
+                        deliveredByCount = msg.deliveredByCount + 1
+                    )
+                } else {
+                    msg
+                }
+            }
+            updatedList = next
+            state.copy(messages = next)
+        }
+        updatedList?.let { list ->
+            scope.launch { historyStore.saveMessages(list) }
+        }
+    }
+
+    private fun appendAndPersistMessage(message: RadioMessage) {
+        var updatedList: List<RadioMessage>? = null
+        _uiState.update { state ->
+            if (state.messages.any { it.messageId == message.messageId }) {
+                state
+            } else {
+                val next = (state.messages + message).takeLast(80)
+                updatedList = next
+                state.copy(messages = next)
+            }
+        }
+        updatedList?.let { list ->
+            scope.launch { historyStore.saveMessages(list) }
+        }
+    }
+
+    private fun extractTarget(target: ChatTarget): Pair<String?, String?> = when (target) {
+        is ChatTarget.ChannelBroadcast -> null to null
+        is ChatTarget.PrivatePeer -> target.nodeId to target.callsign
+    }
+
+    private fun showTransientNotice(text: String) {
+        _uiState.update { it.copy(statusBannerMessage = text) }
+        scope.launch {
+            delay(3200L)
+            _uiState.update { state ->
+                if (state.statusBannerMessage == text) state.copy(statusBannerMessage = null) else state
+            }
+        }
+    }
+
+    private fun computeConnectionStatus(
+        permissionsGranted: Boolean,
+        isTransmitting: Boolean,
+        isReceiving: Boolean,
+        peersCount: Int,
+        isRadioActive: Boolean
+    ): ConnectionStatus {
+        return when {
+            !permissionsGranted -> ConnectionStatus.PERMISSIONS_REQUIRED
+            isTransmitting -> ConnectionStatus.TRANSMITTING
+            isReceiving -> ConnectionStatus.RECEIVING
+            peersCount > 0 -> ConnectionStatus.CONNECTED
+            isRadioActive -> ConnectionStatus.SCANNING
+            else -> ConnectionStatus.OFFLINE
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var instance: RadioRuntimeController? = null
+
+        fun getInstance(context: Context): RadioRuntimeController {
+            return instance ?: synchronized(this) {
+                instance ?: RadioRuntimeController(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}

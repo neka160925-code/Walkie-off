@@ -1,0 +1,718 @@
+package com.example.ui.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.location.TacticalSensorLocationEngine
+import com.example.model.ConnectedPeer
+import com.example.model.GeoFix
+import com.example.model.SharedMapPin
+import com.example.ui.theme.CyberCyan
+import com.example.ui.theme.CyberCyanContainer
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonEmeraldContainer
+import com.example.ui.theme.PitchBlack
+import com.example.ui.theme.PitchSurface
+import com.example.ui.theme.PitchSurfaceBorder
+import com.example.ui.theme.PitchSurfaceElevated
+import com.example.ui.theme.TacticalAmber
+import com.example.ui.theme.TacticalCrimson
+import com.example.ui.theme.TacticalCrimsonContainer
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.tileprovider.cachemanager.CacheManager
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.MapEventsOverlay
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.TilesOverlay
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun OfflineStreetMapPane(
+    selectedChannel: Int,
+    localCallsign: String,
+    localGeoFix: GeoFix?,
+    connectedPeers: List<ConnectedPeer>,
+    sharedMapPins: List<SharedMapPin>,
+    onSelectPeer: (ConnectedPeer) -> Unit,
+    onShareMapPin: (latitude: Double, longitude: Double, label: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Configure OSMDroid cleanly in app-private cache (zero storage permissions needed)
+    remember(context) {
+        configureOsmDroid(context)
+        true
+    }
+
+    var darkTilesEnabled by rememberSaveable { mutableStateOf(true) }
+    var hasCenteredOnGps by rememberSaveable { mutableStateOf(false) }
+    var pendingPinPoint by remember { mutableStateOf<GeoPoint?>(null) }
+
+    var isDownloadingCache by remember { mutableStateOf(false) }
+    var cacheProgress by remember { mutableFloatStateOf(0f) }
+    var cacheStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    var mapViewRef by remember { mutableStateOf<MapView?>(null) }
+    val latestOnLongPress = rememberUpdatedState<(GeoPoint) -> Unit> { point ->
+        pendingPinPoint = point
+    }
+
+    val channelPins = remember(sharedMapPins, selectedChannel) {
+        sharedMapPins.filter { it.channel == selectedChannel }
+    }
+
+    val selfIcon = remember(context) { createTacticalMarkerIcon(context, NeonEmerald.toArgb(), 18) }
+    val peerIcon = remember(context) { createTacticalMarkerIcon(context, CyberCyan.toArgb(), 17) }
+    val pinIcon = remember(context) { createTacticalMarkerIcon(context, TacticalCrimson.toArgb(), 19) }
+
+    DisposableEffect(lifecycleOwner, mapViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mapViewRef?.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapViewRef?.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapViewRef?.onPause()
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Subtle guidance bar
+        Surface(
+            color = PitchSurface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, PitchSurfaceBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.TouchApp,
+                    contentDescription = null,
+                    tint = CyberCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = stringResource(R.string.map_long_press_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Interactive OSMDroid MapView container
+        Surface(
+            color = PitchBlack,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, PitchSurfaceBorder),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("osmdroid_map_container")
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        MapView(ctx).apply {
+                            setTileSource(TileSourceFactory.MAPNIK)
+                            setMultiTouchControls(true)
+                            minZoomLevel = 5.0
+                            maxZoomLevel = 19.0
+                            controller.setZoom(16.0)
+                            val initialCenter = if (localGeoFix != null) {
+                                GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                            } else {
+                                GeoPoint(19.4326, -99.1332)
+                            }
+                            controller.setCenter(initialCenter)
+                            mapViewRef = this
+                        }
+                    },
+                    update = { mapView ->
+                        mapViewRef = mapView
+                        mapView.overlayManager.tilesOverlay.setColorFilter(
+                            if (darkTilesEnabled) TilesOverlay.INVERT_COLORS else null
+                        )
+
+                        if (localGeoFix != null && !hasCenteredOnGps) {
+                            mapView.controller.animateTo(
+                                GeoPoint(localGeoFix.latitude, localGeoFix.longitude),
+                                16.5,
+                                500L
+                            )
+                            hasCenteredOnGps = true
+                        }
+
+                        // Rebuild overlays cleanly to reflect live GPS, peer markers, and PIN_MAP pins
+                        mapView.overlays.clear()
+
+                        // Long-press receiver for placing shared 📍 Pin de Reunión
+                        mapView.overlays.add(
+                            MapEventsOverlay(
+                                object : MapEventsReceiver {
+                                    override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean = false
+                                    override fun longPressHelper(p: GeoPoint?): Boolean {
+                                        if (p != null) {
+                                            latestOnLongPress.value(p)
+                                            return true
+                                        }
+                                        return false
+                                    }
+                                }
+                            )
+                        )
+
+                        // Local user GPS marker
+                        if (localGeoFix != null) {
+                            val selfMarker = Marker(mapView).apply {
+                                position = GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                icon = selfIcon
+                                title = "Tú ($localCallsign)"
+                                snippet = "GPS satelital • ±${localGeoFix.accuracyMeters.toInt()} m"
+                            }
+                            mapView.overlays.add(selfMarker)
+                        }
+
+                        // Connected Mesh peers sharing GPS coordinates
+                        connectedPeers.forEach { peer ->
+                            val lat = peer.latitude
+                            val lon = peer.longitude
+                            if (lat != null && lon != null) {
+                                val distSnippet = if (localGeoFix != null) {
+                                    val bd = TacticalSensorLocationEngine.calculateBearingAndDistance(
+                                        localGeoFix.latitude,
+                                        localGeoFix.longitude,
+                                        lat,
+                                        lon
+                                    )
+                                    "${TacticalSensorLocationEngine.formatDistanceMeters(bd.distanceMeters)} (${bd.cardinalLabel})"
+                                } else {
+                                    "Enlace Mesh activo"
+                                }
+                                val agoSec = ((System.currentTimeMillis() - peer.gpsTimestampMs) / 1000L)
+                                    .coerceAtLeast(0L)
+                                val zonePart = if (peer.zoneLabel.isNotBlank()) " • ${peer.zoneLabel}" else ""
+
+                                val peerMarker = Marker(mapView).apply {
+                                    position = GeoPoint(lat, lon)
+                                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                    icon = peerIcon
+                                    title = peer.callsign
+                                    snippet = "$distSnippet • Hace ${agoSec}s$zonePart"
+                                    setOnMarkerClickListener { m, _ ->
+                                        onSelectPeer(peer)
+                                        m.showInfoWindow()
+                                        true
+                                    }
+                                }
+                                mapView.overlays.add(peerMarker)
+                            }
+                        }
+
+                        // Shared Rally Point Pins (PIN_MAP)
+                        channelPins.forEach { pin ->
+                            val distPart = if (localGeoFix != null) {
+                                val bd = TacticalSensorLocationEngine.calculateBearingAndDistance(
+                                    localGeoFix.latitude,
+                                    localGeoFix.longitude,
+                                    pin.latitude,
+                                    pin.longitude
+                                )
+                                " • ${TacticalSensorLocationEngine.formatDistanceMeters(bd.distanceMeters)}"
+                            } else {
+                                ""
+                            }
+                            val pinMarker = Marker(mapView).apply {
+                                position = GeoPoint(pin.latitude, pin.longitude)
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                icon = pinIcon
+                                title = "📍 ${pin.label}"
+                                snippet = "Por ${pin.senderName}$distPart • ${formatPinTime(pin.timestamp)}"
+                            }
+                            mapView.overlays.add(pinMarker)
+                        }
+
+                        mapView.invalidate()
+                    }
+                )
+
+                // Floating map controls (Dark/Day style toggle + Re-center GPS)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = PitchSurface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, PitchSurfaceBorder),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        IconButton(
+                            onClick = { darkTilesEnabled = !darkTilesEnabled },
+                            modifier = Modifier.testTag("map_toggle_theme_button")
+                        ) {
+                            Icon(
+                                imageVector = if (darkTilesEnabled) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                contentDescription = stringResource(R.string.map_toggle_theme_cd),
+                                tint = TacticalAmber,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = PitchSurface.copy(alpha = 0.92f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (localGeoFix != null) NeonEmerald else PitchSurfaceBorder
+                        ),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val fix = localGeoFix
+                                if (fix != null) {
+                                    mapViewRef?.controller?.animateTo(
+                                        GeoPoint(fix.latitude, fix.longitude),
+                                        16.5,
+                                        450L
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("map_recenter_gps_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MyLocation,
+                                contentDescription = stringResource(R.string.map_recenter_cd),
+                                tint = if (localGeoFix != null) NeonEmerald else TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Shared rally pins quick strip
+        if (channelPins.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(channelPins, key = { it.pinId }) { pin ->
+                    Surface(
+                        onClick = {
+                            mapViewRef?.controller?.animateTo(
+                                GeoPoint(pin.latitude, pin.longitude),
+                                17.0,
+                                450L
+                            )
+                        },
+                        color = TacticalCrimsonContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TacticalCrimson.copy(alpha = 0.7f)),
+                        modifier = Modifier.testTag("shared_pin_chip_${pin.pinId}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = TacticalCrimson,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "${pin.label} · ${pin.senderName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // CacheManager Offline Download Progress & Action Button (Zoom 13 to 17)
+        if (isDownloadingCache) {
+            Surface(
+                color = CyberCyanContainer,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CyberCyan),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.map_saving_progress, (cacheProgress * 100).toInt()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyberCyan
+                    )
+                    LinearProgressIndicator(
+                        progress = { cacheProgress },
+                        color = NeonEmerald,
+                        trackColor = PitchBlack,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                }
+            }
+        } else {
+            cacheStatusMessage?.let { statusMsg ->
+                Text(
+                    text = statusMsg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonEmerald,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        }
+
+        Button(
+            onClick = {
+                val mv = mapViewRef ?: return@Button
+                if (isDownloadingCache) return@Button
+                val center = if (localGeoFix != null) {
+                    GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                } else {
+                    GeoPoint(mv.mapCenter.latitude, mv.mapCenter.longitude)
+                }
+                val deltaDeg = 0.014 // ~1.5 km radius around current location for fast, crisp Z13-17 cache
+                val boundingBox = BoundingBox(
+                    center.latitude + deltaDeg,
+                    center.longitude + deltaDeg,
+                    center.latitude - deltaDeg,
+                    center.longitude - deltaDeg
+                )
+
+                isDownloadingCache = true
+                cacheProgress = 0f
+                cacheStatusMessage = null
+
+                runCatching {
+                    val cacheManager = CacheManager(mv)
+                    val totalTiles = cacheManager.possibleTilesInArea(boundingBox, 13, 17).coerceAtLeast(1)
+                    cacheManager.downloadAreaAsyncNoUI(
+                        context,
+                        boundingBox,
+                        13,
+                        17,
+                        object : CacheManager.CacheManagerCallback {
+                            override fun onTaskComplete() {
+                                isDownloadingCache = false
+                                cacheProgress = 1f
+                                cacheStatusMessage = context.getString(R.string.map_saved_success)
+                            }
+
+                            override fun updateProgress(
+                                progress: Int,
+                                currentZoomLevel: Int,
+                                zoomMin: Int,
+                                zoomMax: Int
+                            ) {
+                                cacheProgress = (progress.toFloat() / totalTiles.toFloat()).coerceIn(0f, 1f)
+                            }
+
+                            override fun downloadStarted() {
+                                isDownloadingCache = true
+                            }
+
+                            override fun setPossibleTilesInArea(total: Int) = Unit
+
+                            override fun onTaskFailed(errors: Int) {
+                                isDownloadingCache = false
+                                cacheStatusMessage = context.getString(R.string.map_save_failed)
+                            }
+                        }
+                    )
+                }.onFailure {
+                    isDownloadingCache = false
+                    cacheStatusMessage = context.getString(R.string.map_save_failed)
+                }
+            },
+            enabled = !isDownloadingCache,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = NeonEmerald,
+                contentColor = PitchBlack,
+                disabledContainerColor = PitchSurfaceElevated,
+                disabledContentColor = TextMuted
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("save_offline_map_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.map_save_offline_button),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    pendingPinPoint?.let { point ->
+        PlaceRallyPinDialog(
+            point = point,
+            onDismiss = { pendingPinPoint = null },
+            onConfirm = { label ->
+                onShareMapPin(point.latitude, point.longitude, label)
+                pendingPinPoint = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun PlaceRallyPinDialog(
+    point: GeoPoint,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var draft by remember { mutableStateOf("Punto de Reunión") }
+    val presets = listOf("Punto de Reunión", "Salida Principal", "Campamento", "Zona Segura")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PitchSurface,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = stringResource(R.string.map_pin_dialog_title),
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = String.format("GPS: %.5f, %.5f", point.latitude, point.longitude),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CyberCyan
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 32) draft = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.map_pin_label_hint),
+                            color = TextMuted
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TacticalCrimson,
+                        unfocusedBorderColor = PitchSurfaceBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = NeonEmerald,
+                        focusedContainerColor = PitchBlack,
+                        unfocusedContainerColor = PitchBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("map_pin_label_input")
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(presets) { preset ->
+                        Surface(
+                            onClick = { draft = preset },
+                            color = if (draft == preset) TacticalCrimsonContainer else PitchSurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (draft == preset) TacticalCrimson else PitchSurfaceBorder
+                            )
+                        ) {
+                            Text(
+                                text = preset,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (draft == preset) TacticalCrimson else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(draft) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TacticalCrimson,
+                    contentColor = TextPrimary
+                ),
+                modifier = Modifier.testTag("confirm_send_pin_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.map_pin_send_action),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.cancel_action),
+                    color = TextSecondary
+                )
+            }
+        }
+    )
+}
+
+private fun configureOsmDroid(context: Context) {
+    val config = Configuration.getInstance()
+    config.userAgentValue = context.packageName
+    val baseDir = File(context.cacheDir, "osmdroid").apply { if (!exists()) mkdirs() }
+    val tileDir = File(baseDir, "tiles").apply { if (!exists()) mkdirs() }
+    config.osmdroidBasePath = baseDir
+    config.osmdroidTileCache = tileDir
+}
+
+private fun createTacticalMarkerIcon(context: Context, fillColor: Int, radiusDp: Int): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val sizePx = (radiusDp * 2 * density).toInt().coerceAtLeast(24)
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val cx = sizePx / 2f
+    val cy = sizePx / 2f
+
+    val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fillColor
+        alpha = 85
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, cx * 0.95f, glowPaint)
+
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF0A0F14.toInt()
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, cx * 0.65f, borderPaint)
+
+    val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fillColor
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, cx * 0.50f, corePaint)
+
+    return BitmapDrawable(context.resources, bitmap)
+}
+
+private fun formatPinTime(timestampMs: Long): String {
+    val sdf = SimpleDateFormat("HH:mm", Locale.getDefault())
+    return sdf.format(Date(timestampMs))
+}
