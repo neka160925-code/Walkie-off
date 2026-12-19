@@ -91,6 +91,7 @@ object AppUpdater {
 
             var apkUrl: String? = null
             var apkName: String? = null
+            var bestPriority = Int.MAX_VALUE
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
@@ -98,9 +99,17 @@ object AppUpdater {
                     val name = asset.optString("name").trim()
                     val downloadUrl = asset.optString("browser_download_url").trim()
                     if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.startsWith("https://")) {
-                        apkUrl = downloadUrl
-                        apkName = name
-                        break
+                        val priority = when {
+                            name.equals("app-debug.apk", ignoreCase = true) -> 0
+                            name.contains("debug", ignoreCase = true) -> 1
+                            else -> 2
+                        }
+                        if (priority < bestPriority) {
+                            bestPriority = priority
+                            apkUrl = downloadUrl
+                            apkName = name
+                            if (priority == 0) break
+                        }
                     }
                 }
             }
