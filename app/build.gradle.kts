@@ -16,8 +16,8 @@ android {
     applicationId = "com.neka.walkieoff"
     minSdk = 24
     targetSdk = 37
-    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-    versionName = (project.findProperty("versionName") as String?) ?: "1.0"
+    versionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull() ?: 1
+    versionName = project.findProperty("versionName")?.toString()?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

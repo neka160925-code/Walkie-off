@@ -169,4 +169,16 @@
     <string name="update_downloading_progress">Descargando actualización: %1$d%%</string>
     <string name="update_installer_launched">Instalador de Android abierto. Confirma para actualizar.</string>
     <string name="update_needs_install_permission">Activa \"Permitir desde esta fuente\" y vuelve a la app para instalar.</string>
+
+    <!-- Diagnóstico de antenas y permisos en cabecera -->
+    <string name="diag_antennas_all_ok">BT • Wi-Fi • GPS OK</string>
+    <string name="diag_header_title">Antenas o permisos pendientes</string>
+    <string name="diag_bt_off">Bluetooth apagado</string>
+    <string name="diag_wifi_off">Wi-Fi apagado</string>
+    <string name="diag_gps_off">Ubicación (GPS) apagada</string>
+    <string name="diag_perms_missing">Permisos incompletos</string>
+    <string name="diag_action_enable_bt">Activar BT</string>
+    <string name="diag_action_enable_wifi">Activar Wi-Fi</string>
+    <string name="diag_action_enable_gps">Activar GPS</string>
+    <string name="diag_action_grant_perms">Dar permisos</string>
 </resources>

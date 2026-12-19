@@ -26,12 +26,14 @@ import com.example.update.AppUpdater
 import com.example.update.UpdateCheckResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -56,6 +58,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
     private var isInitialized = false
     private var userExplicitlyStopped = false
     private var pendingInstallAfterPermission = false
+    private var hardwareMonitorJob: Job? = null
 
     init {
         RadioNotificationHelper.ensureChannels(appContext)
@@ -94,8 +97,12 @@ class RadioRuntimeController private constructor(private val appContext: Context
         scope.launch {
             preferencesRepo.preferencesFlow.collect { prefs ->
                 val channelChanged = _uiState.value.selectedChannel != prefs.selectedChannel
+                val callsignChanged = _uiState.value.callsign != prefs.callsign
                 userExplicitlyStopped = prefs.userStoppedRadio
                 audioEngine.updateAudioOutput(prefs.useSpeakerphone, prefs.volumeLevel)
+                if (callsignChanged) {
+                    meshManager.updateCallsign(prefs.callsign)
+                }
                 meshManager.updateLocalPresence(
                     zoneLabel = prefs.zoneLabel,
                     geoFix = _uiState.value.localGeoFix,
@@ -159,8 +166,20 @@ class RadioRuntimeController private constructor(private val appContext: Context
                     } else {
                         peers.firstOrNull()?.nodeId
                     }
+                    val updatedChatTarget = when (val currentTarget = state.activeChatTarget) {
+                        is ChatTarget.PrivatePeer -> {
+                            val matchingPeer = peers.firstOrNull { it.nodeId == currentTarget.nodeId }
+                            if (matchingPeer != null && matchingPeer.callsign.isNotBlank()) {
+                                currentTarget.copy(callsign = matchingPeer.callsign)
+                            } else {
+                                currentTarget
+                            }
+                        }
+                        is ChatTarget.ChannelBroadcast -> currentTarget
+                    }
                     state.copy(
                         connectedPeers = peers,
+                        activeChatTarget = updatedChatTarget,
                         selectedRadarPeerNodeId = validSelectedId,
                         connectionStatus = computeConnectionStatus(
                             permissionsGranted = PermissionHelper.hasCoreRadioPermissions(appContext),
@@ -265,9 +284,38 @@ class RadioRuntimeController private constructor(private val appContext: Context
         if (foreground) {
             sensorLocationEngine.startCompassSensor()
             refreshPermissionsState()
+            startForegroundHardwareMonitor()
         } else {
-            // Save battery on magnetic compass when UI is closed; keep radio & GPS presence alive in service
+            // Save battery on magnetic compass & hardware polling when UI is closed; keep radio & GPS presence alive in service
             sensorLocationEngine.stopCompassSensor()
+            hardwareMonitorJob?.cancel()
+            hardwareMonitorJob = null
+        }
+    }
+
+    private fun startForegroundHardwareMonitor() {
+        hardwareMonitorJob?.cancel()
+        hardwareMonitorJob = scope.launch {
+            while (isActive && isUiForeground) {
+                delay(3_000L)
+                val btOn = PermissionHelper.isBluetoothEnabled(appContext)
+                val wifiOn = PermissionHelper.isWifiEnabled(appContext)
+                val gpsOn = PermissionHelper.isLocationServiceEnabled(appContext)
+                _uiState.update { state ->
+                    if (state.isBluetoothEnabled == btOn &&
+                        state.isWifiEnabled == wifiOn &&
+                        state.isLocationServiceEnabled == gpsOn
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            isBluetoothEnabled = btOn,
+                            isWifiEnabled = wifiOn,
+                            isLocationServiceEnabled = gpsOn
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -314,14 +362,20 @@ class RadioRuntimeController private constructor(private val appContext: Context
     }
 
     fun onServiceStoppedExplicitly() {
-        userExplicitlyStopped = true
+        onServiceDestroyed(explicitStop = true)
+    }
+
+    fun onServiceDestroyed(explicitStop: Boolean) {
+        if (explicitStop) {
+            userExplicitlyStopped = true
+            scope.launch {
+                preferencesRepo.setUserStoppedRadio(true)
+            }
+        }
         radioStartedForChannel = null
         meshManager.stopRadio()
         sensorLocationEngine.stopGpsSatelliteUpdates()
         stopIncomingBeacon()
-        scope.launch {
-            preferencesRepo.setUserStoppedRadio(true)
-        }
         _uiState.update { state ->
             state.copy(
                 isServiceRunning = false,
@@ -355,6 +409,9 @@ class RadioRuntimeController private constructor(private val appContext: Context
         val wifiOk = PermissionHelper.isNearbyWifiGranted(appContext)
         val locOk = PermissionHelper.isLocationGranted(appContext)
         val notifOk = PermissionHelper.isNotificationsGranted(appContext)
+        val btHardwareOn = PermissionHelper.isBluetoothEnabled(appContext)
+        val wifiHardwareOn = PermissionHelper.isWifiEnabled(appContext)
+        val gpsHardwareOn = PermissionHelper.isLocationServiceEnabled(appContext)
         val batteryIgnored = PermissionHelper.isIgnoringBatteryOptimizations(appContext)
         val allGranted = missing.isEmpty()
         val coreReady = PermissionHelper.hasCoreRadioPermissions(appContext)
@@ -372,6 +429,9 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 permissionWifiGranted = wifiOk,
                 permissionLocationGranted = locOk,
                 permissionNotificationsGranted = notifOk,
+                isBluetoothEnabled = btHardwareOn,
+                isWifiEnabled = wifiHardwareOn,
+                isLocationServiceEnabled = gpsHardwareOn,
                 isBatteryOptimizationIgnored = batteryIgnored,
                 connectionStatus = computeConnectionStatus(
                     permissionsGranted = coreReady,

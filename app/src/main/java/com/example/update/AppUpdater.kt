@@ -84,7 +84,8 @@ object AppUpdater {
                 return@withContext UpdateCheckResult.UpToDate(currentVersionName)
             }
 
-            val cleanRemoteVersion = rawTag.removePrefix("v").removePrefix("V").trim()
+            val cleanLocalVersion = normalizeVersionString(currentVersionName)
+            val cleanRemoteVersion = normalizeVersionString(rawTag)
             val htmlUrl = json.optString("html_url")
                 .ifBlank { "https://github.com/$cleanRepo/releases/latest" }
             val notes = json.optString("body").trim()
@@ -114,7 +115,7 @@ object AppUpdater {
                 }
             }
 
-            if (isNewerVersion(cleanRemoteVersion, currentVersionName)) {
+            if (isNewerVersion(cleanRemoteVersion, cleanLocalVersion)) {
                 UpdateCheckResult.UpdateAvailable(
                     ReleaseInfo(
                         versionName = cleanRemoteVersion,
@@ -126,7 +127,7 @@ object AppUpdater {
                     )
                 )
             } else {
-                UpdateCheckResult.UpToDate(currentVersionName)
+                UpdateCheckResult.UpToDate(cleanLocalVersion)
             }
         } catch (e: Exception) {
             UpdateCheckResult.Error("Sin conexión a Internet para buscar actualizaciones.")
@@ -307,24 +308,31 @@ object AppUpdater {
             .ifBlank { DEFAULT_REPOSITORY }
     }
 
+    fun normalizeVersionString(raw: String): String {
+        return raw.trim()
+            .replaceFirst(Regex("^[vV]+"), "")
+            .trim()
+            .substringBefore("-")
+            .substringBefore("+")
+            .trim()
+            .ifBlank { "0.0.0" }
+    }
+
     fun isNewerVersion(remoteVersion: String, localVersion: String): Boolean {
         val remoteParts = parseVersionParts(remoteVersion)
         val localParts = parseVersionParts(localVersion)
         val maxLen = maxOf(remoteParts.size, localParts.size)
         for (i in 0 until maxLen) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val l = localParts.getOrElse(i) { 0 }
-            if (r > l) return true
-            if (r < l) return false
+            val remoteNum = remoteParts.getOrElse(i) { 0 }
+            val localNum = localParts.getOrElse(i) { 0 }
+            if (remoteNum > localNum) return true
+            if (remoteNum < localNum) return false
         }
         return false
     }
 
     private fun parseVersionParts(version: String): List<Int> {
-        return version
-            .removePrefix("v")
-            .removePrefix("V")
-            .substringBefore("-")
+        return normalizeVersionString(version)
             .split(".")
             .map { segment -> segment.filter { it.isDigit() }.toIntOrNull() ?: 0 }
     }

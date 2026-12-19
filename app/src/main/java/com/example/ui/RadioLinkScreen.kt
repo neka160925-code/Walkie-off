@@ -1,7 +1,9 @@
 package com.example.ui
 
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -137,6 +139,39 @@ fun RadioLinkScreen(
         }
     }
 
+    val openEnableBluetooth: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            }
+        }
+    }
+
+    val openEnableWifi: () -> Unit = {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            }
+        }
+    }
+
+    val openEnableLocation: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }.onFailure {
+            openSystemSettings()
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.setUiForeground(true)
     }
@@ -265,9 +300,16 @@ fun RadioLinkScreen(
                                 engineNearbyActive = uiState.engineNearbyActive,
                                 engineLanNsdActive = uiState.engineLanNsdActive,
                                 engineWifiAwareActive = uiState.engineWifiAwareActive,
+                                isBluetoothEnabled = uiState.isBluetoothEnabled,
+                                isWifiEnabled = uiState.isWifiEnabled,
+                                isLocationServiceEnabled = uiState.isLocationServiceEnabled,
                                 onEditCallsignClick = { showEditCallsignDialog = true },
                                 onPeersClick = { showPeersSheet = true },
-                                onPermissionsClick = { showPermissionsSheet = true }
+                                onPermissionsClick = { showPermissionsSheet = true },
+                                onEnableBluetoothClick = openEnableBluetooth,
+                                onEnableWifiClick = openEnableWifi,
+                                onEnableLocationClick = openEnableLocation,
+                                onGrantPermissionsClick = launchOneTapPermissions
                             )
 
                             ChannelSelectorStrip(
@@ -345,6 +387,7 @@ fun RadioLinkScreen(
                                 onOpenPeersSheet = { showPeersSheet = true },
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
+                                localCallsign = uiState.callsign,
                                 modifier = Modifier
                                     .weight(0.54f)
                                     .fillMaxHeight()
@@ -362,9 +405,16 @@ fun RadioLinkScreen(
                         engineNearbyActive = uiState.engineNearbyActive,
                         engineLanNsdActive = uiState.engineLanNsdActive,
                         engineWifiAwareActive = uiState.engineWifiAwareActive,
+                        isBluetoothEnabled = uiState.isBluetoothEnabled,
+                        isWifiEnabled = uiState.isWifiEnabled,
+                        isLocationServiceEnabled = uiState.isLocationServiceEnabled,
                         onEditCallsignClick = { showEditCallsignDialog = true },
                         onPeersClick = { showPeersSheet = true },
-                        onPermissionsClick = { showPermissionsSheet = true }
+                        onPermissionsClick = { showPermissionsSheet = true },
+                        onEnableBluetoothClick = openEnableBluetooth,
+                        onEnableWifiClick = openEnableWifi,
+                        onEnableLocationClick = openEnableLocation,
+                        onGrantPermissionsClick = launchOneTapPermissions
                     )
 
                     ChannelSelectorStrip(
@@ -435,6 +485,7 @@ fun RadioLinkScreen(
                                 onOpenPeersSheet = { showPeersSheet = true },
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
+                                localCallsign = uiState.callsign,
                                 onInputFocusChanged = { focused ->
                                     isChatInputFocused = focused
                                 },

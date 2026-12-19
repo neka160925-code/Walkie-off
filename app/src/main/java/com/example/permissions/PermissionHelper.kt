@@ -1,11 +1,15 @@
 package com.example.permissions
 
 import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 
 object PermissionHelper {
 
@@ -72,6 +76,27 @@ object PermissionHelper {
         } else {
             true
         }
+    }
+
+    fun isBluetoothEnabled(context: Context): Boolean {
+        return runCatching {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bm?.adapter?.isEnabled ?: false
+        }.getOrDefault(false)
+    }
+
+    fun isWifiEnabled(context: Context): Boolean {
+        return runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.isWifiEnabled ?: false
+        }.getOrDefault(false)
+    }
+
+    fun isLocationServiceEnabled(context: Context): Boolean {
+        return runCatching {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+            LocationManagerCompat.isLocationEnabled(lm)
+        }.getOrDefault(false)
     }
 
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {

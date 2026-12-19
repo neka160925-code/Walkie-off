@@ -135,11 +135,13 @@ fun LiveChatSection(
     onOpenPeersSheet: () -> Unit,
     onSendTextMessage: (String) -> Unit,
     onTogglePlayVoice: (RadioMessage) -> Unit,
+    localCallsign: String = "",
     onInputFocusChanged: (Boolean) -> Unit = {},
     autoScrollKey: Any = Unit,
     modifier: Modifier = Modifier
 ) {
     val channelMessages = messages.filter { it.channel == selectedChannel }
+    val peerAliasByNodeId = connectedPeers.associate { it.nodeId to it.callsign }
     val lastMessageId = channelMessages.lastOrNull()?.messageId
     val listState = rememberLazyListState()
     var messageDraft by rememberSaveable { mutableStateOf("") }
@@ -189,8 +191,19 @@ fun LiveChatSection(
                         .testTag("live_chat_list")
                 ) {
                     items(channelMessages, key = { it.messageId }) { msg ->
+                        val resolvedSenderName = if (msg.isFromMe) {
+                            localCallsign.ifBlank { msg.senderName }
+                        } else {
+                            peerAliasByNodeId[msg.senderId]?.takeIf { it.isNotBlank() }
+                                ?: msg.senderName.substringAfter("|", msg.senderName)
+                        }
+                        val resolvedTargetName = msg.targetId?.let { tid ->
+                            peerAliasByNodeId[tid]?.takeIf { it.isNotBlank() }
+                        } ?: msg.targetName?.substringAfter("|", msg.targetName)
                         RadioMessageCard(
                             message = msg,
+                            displaySenderName = resolvedSenderName,
+                            displayTargetName = resolvedTargetName,
                             isPlaying = playingMessageId == msg.messageId,
                             playbackProgress = if (playingMessageId == msg.messageId) playbackProgress else 0f,
                             onPlayClick = { onTogglePlayVoice(msg) },
@@ -199,7 +212,7 @@ fun LiveChatSection(
                                     onSelectChatTarget(
                                         ChatTarget.PrivatePeer(
                                             nodeId = msg.senderId,
-                                            callsign = msg.senderName
+                                            callsign = resolvedSenderName
                                         )
                                     )
                                 }
@@ -397,6 +410,8 @@ private fun ChatTargetHeaderRow(
 @Composable
 private fun RadioMessageCard(
     message: RadioMessage,
+    displaySenderName: String,
+    displayTargetName: String?,
     isPlaying: Boolean,
     playbackProgress: Float,
     onPlayClick: () -> Unit,
@@ -458,9 +473,9 @@ private fun RadioMessageCard(
                     ) {
                         Text(
                             text = if (message.isFromMe) {
-                                "${message.senderName} (${stringResource(R.string.badge_self)})"
+                                "$displaySenderName (${stringResource(R.string.badge_self)})"
                             } else {
-                                message.senderName
+                                displaySenderName
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (message.isFromMe) NeonEmerald else CyberCyan,
@@ -476,8 +491,8 @@ private fun RadioMessageCard(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = if (message.isFromMe && !message.targetName.isNullOrBlank()) {
-                                    "→ ${message.targetName}"
+                                text = if (message.isFromMe && !displayTargetName.isNullOrBlank()) {
+                                    "→ $displayTargetName"
                                 } else {
                                     "PRIVADO"
                                 },

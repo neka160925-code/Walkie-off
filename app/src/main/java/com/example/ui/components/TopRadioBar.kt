@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,10 +27,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,9 +90,16 @@ fun TopRadioHeader(
     engineNearbyActive: Boolean,
     engineLanNsdActive: Boolean,
     engineWifiAwareActive: Boolean,
+    isBluetoothEnabled: Boolean = true,
+    isWifiEnabled: Boolean = true,
+    isLocationServiceEnabled: Boolean = true,
     onEditCallsignClick: () -> Unit,
     onPeersClick: () -> Unit,
     onPermissionsClick: () -> Unit,
+    onEnableBluetoothClick: () -> Unit = {},
+    onEnableWifiClick: () -> Unit = {},
+    onEnableLocationClick: () -> Unit = {},
+    onGrantPermissionsClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val statusColor by animateColorAsState(
@@ -240,41 +253,92 @@ fun TopRadioHeader(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Active offline transport engines badge (e.g., Mesh BT • Wi-Fi LAN • Wi-Fi Aware)
+        // Active offline transport engines badge + antenna health indicator
         val activeEngineLabels = buildList {
             if (engineNearbyActive) add("Mesh BT")
             if (engineLanNsdActive) add("Wi-Fi LAN")
             if (engineWifiAwareActive) add("Wi-Fi Aware")
         }
-        if (activeEngineLabels.isNotEmpty()) {
+        val allAntennasReady = isBluetoothEnabled && isWifiEnabled && isLocationServiceEnabled && allPermissionsGranted
+        if (activeEngineLabels.isNotEmpty() || allAntennasReady) {
             Surface(
                 color = PitchSurface,
                 shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.35f)),
+                border = BorderStroke(
+                    1.dp,
+                    if (allAntennasReady) NeonEmerald.copy(alpha = 0.35f) else TacticalAmber.copy(alpha = 0.45f)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("active_engines_badge")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(NeonEmerald)
-                    )
-                    Text(
-                        text = activeEngineLabels.joinToString(" • "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NeonEmerald,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (activeEngineLabels.isNotEmpty()) NeonEmerald else TextMuted)
+                        )
+                        Text(
+                            text = if (activeEngineLabels.isNotEmpty()) {
+                                activeEngineLabels.joinToString(" • ")
+                            } else {
+                                stringResource(R.string.status_offline)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeEngineLabels.isNotEmpty()) NeonEmerald else TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (allAntennasReady) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.diag_antennas_all_ok),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonEmerald,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        // Visual Antenna & Permissions Diagnostics Strip whenever BT, Wi-Fi, GPS is OFF or permissions are missing
+        if (!allAntennasReady) {
+            AntennaDiagnosticsCard(
+                isBluetoothEnabled = isBluetoothEnabled,
+                isWifiEnabled = isWifiEnabled,
+                isLocationServiceEnabled = isLocationServiceEnabled,
+                allPermissionsGranted = allPermissionsGranted,
+                onEnableBluetoothClick = onEnableBluetoothClick,
+                onEnableWifiClick = onEnableWifiClick,
+                onEnableLocationClick = onEnableLocationClick,
+                onGrantPermissionsClick = onGrantPermissionsClick
+            )
             Spacer(modifier = Modifier.height(6.dp))
         }
 
@@ -317,6 +381,144 @@ fun TopRadioHeader(
                     modifier = Modifier.size(16.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AntennaDiagnosticsCard(
+    isBluetoothEnabled: Boolean,
+    isWifiEnabled: Boolean,
+    isLocationServiceEnabled: Boolean,
+    allPermissionsGranted: Boolean,
+    onEnableBluetoothClick: () -> Unit,
+    onEnableWifiClick: () -> Unit,
+    onEnableLocationClick: () -> Unit,
+    onGrantPermissionsClick: () -> Unit
+) {
+    val issues = buildList {
+        if (!isBluetoothEnabled) add(stringResource(R.string.diag_bt_off))
+        if (!isWifiEnabled) add(stringResource(R.string.diag_wifi_off))
+        if (!isLocationServiceEnabled) add(stringResource(R.string.diag_gps_off))
+        if (!allPermissionsGranted) add(stringResource(R.string.diag_perms_missing))
+    }
+
+    Surface(
+        color = TacticalAmberContainer,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, TacticalAmber.copy(alpha = 0.75f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("antenna_diagnostics_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = TacticalAmber,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = issues.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (!isBluetoothEnabled) {
+                    item(key = "diag_bt") {
+                        DiagnosticActionChip(
+                            icon = Icons.Rounded.BluetoothDisabled,
+                            label = stringResource(R.string.diag_action_enable_bt),
+                            onClick = onEnableBluetoothClick,
+                            testTag = "diag_enable_bt_button"
+                        )
+                    }
+                }
+                if (!isWifiEnabled) {
+                    item(key = "diag_wifi") {
+                        DiagnosticActionChip(
+                            icon = Icons.Rounded.WifiOff,
+                            label = stringResource(R.string.diag_action_enable_wifi),
+                            onClick = onEnableWifiClick,
+                            testTag = "diag_enable_wifi_button"
+                        )
+                    }
+                }
+                if (!isLocationServiceEnabled) {
+                    item(key = "diag_gps") {
+                        DiagnosticActionChip(
+                            icon = Icons.Rounded.LocationOff,
+                            label = stringResource(R.string.diag_action_enable_gps),
+                            onClick = onEnableLocationClick,
+                            testTag = "diag_enable_gps_button"
+                        )
+                    }
+                }
+                if (!allPermissionsGranted) {
+                    item(key = "diag_perms") {
+                        DiagnosticActionChip(
+                            icon = Icons.Rounded.Security,
+                            label = stringResource(R.string.diag_action_grant_perms),
+                            onClick = onGrantPermissionsClick,
+                            testTag = "diag_grant_perms_button"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onClick,
+        color = TacticalAmber,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = PitchBlack,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = PitchBlack,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }
