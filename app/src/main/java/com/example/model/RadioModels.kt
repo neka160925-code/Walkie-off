@@ -8,6 +8,11 @@ enum class AppTab {
     RADAR_COMPASS
 }
 
+enum class RadarSubTab {
+    COMPASS_RADAR,
+    OFFLINE_MAP
+}
+
 data class RadioChannel(
     val number: Int,
     val frequencyMhz: String,
@@ -39,7 +44,8 @@ enum class ConnectionStatus {
 enum class MessageType {
     VOICE,
     TEXT,
-    ALERT
+    ALERT,
+    MEETING_PIN
 }
 
 enum class DeliveryStatus {
@@ -87,6 +93,7 @@ data class SharedMapPin(
     val senderName: String,
     val channel: Int,
     val label: String,
+    val zoneLabel: String = "",
     val latitude: Double,
     val longitude: Double,
     val timestamp: Long = System.currentTimeMillis(),
@@ -132,6 +139,9 @@ data class RadioMessage(
     val alertType: QuickAlertType? = null,
     val audioFilePath: String? = null,
     val durationMs: Long = 0L,
+    val pinLatitude: Double? = null,
+    val pinLongitude: Double? = null,
+    val pinZoneLabel: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
     val hopCount: Int = 0,
     val isFromMe: Boolean = false,
@@ -152,6 +162,7 @@ sealed interface ChatTarget {
 
 data class RadioUiState(
     val selectedTab: AppTab = AppTab.RADIO_CHAT,
+    val selectedRadarSubTab: RadarSubTab = RadarSubTab.COMPASS_RADAR,
     val localNodeId: String = "",
     val callsign: String = "Operador",
     val zoneLabel: String = "",
@@ -159,6 +170,8 @@ data class RadioUiState(
     val connectionStatus: ConnectionStatus = ConnectionStatus.OFFLINE,
     val connectedPeers: List<ConnectedPeer> = emptyList(),
     val selectedRadarPeerNodeId: String? = null,
+    val guidedMeetingPin: SharedMapPin? = null,
+    val mapFocusPinRequestId: Long = 0L,
     val localGeoFix: GeoFix? = null,
     val deviceAzimuthDegrees: Float = 0f,
     val hasCompassSensor: Boolean = true,

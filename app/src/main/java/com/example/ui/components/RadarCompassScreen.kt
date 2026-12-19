@@ -30,13 +30,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apartment
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EditLocationAlt
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -46,6 +49,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -83,6 +87,7 @@ import com.example.model.ConnectedPeer
 import com.example.model.GeoFix
 import com.example.model.IncomingBeaconState
 import com.example.model.ProximityBand
+import com.example.model.RadarSubTab
 import com.example.model.SharedMapPin
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberCyanContainer
@@ -106,6 +111,7 @@ import kotlin.math.sin
 @Composable
 fun RadarCompassPane(
     selectedChannel: Int,
+    selectedRadarSubTab: RadarSubTab,
     localCallsign: String,
     zoneLabel: String,
     localGeoFix: GeoFix?,
@@ -114,8 +120,13 @@ fun RadarCompassPane(
     connectedPeers: List<ConnectedPeer>,
     selectedPeer: ConnectedPeer?,
     sharedMapPins: List<SharedMapPin>,
+    guidedMeetingPin: SharedMapPin?,
+    mapFocusPinRequestId: Long,
     beaconFlashEnabled: Boolean,
+    onSelectRadarSubTab: (RadarSubTab) -> Unit,
     onSelectPeer: (ConnectedPeer) -> Unit,
+    onGuideToMeetingPin: (SharedMapPin) -> Unit,
+    onClearGuidedMeetingPin: () -> Unit,
     onUpdateZoneLabel: (String) -> Unit,
     onToggleBeaconFlash: (Boolean) -> Unit,
     onSendBeaconClick: () -> Unit,
@@ -124,9 +135,28 @@ fun RadarCompassPane(
     modifier: Modifier = Modifier
 ) {
     var showZoneDialog by rememberSaveable { mutableStateOf(false) }
-    var showOfflineMap by rememberSaveable { mutableStateOf(false) }
+    val showOfflineMap = selectedRadarSubTab == RadarSubTab.OFFLINE_MAP
 
     val freshLocalFix = localGeoFix?.takeIf { it.isFresh() }
+    val activeGuidedPin = guidedMeetingPin?.takeIf { it.channel == selectedChannel }
+
+    val pinBearingDistance: BearingDistanceResult? = remember(
+        freshLocalFix,
+        activeGuidedPin?.latitude,
+        activeGuidedPin?.longitude
+    ) {
+        if (freshLocalFix != null && activeGuidedPin != null) {
+            TacticalSensorLocationEngine.calculateBearingAndDistance(
+                fromLat = freshLocalFix.latitude,
+                fromLon = freshLocalFix.longitude,
+                toLat = activeGuidedPin.latitude,
+                toLon = activeGuidedPin.longitude
+            )
+        } else {
+            null
+        }
+    }
+
     val hasMutualGpsLock = freshLocalFix != null &&
         selectedPeer != null &&
         selectedPeer.hasValidGpsFix &&
@@ -159,7 +189,7 @@ fun RadarCompassPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                onClick = { showOfflineMap = false },
+                onClick = { onSelectRadarSubTab(RadarSubTab.COMPASS_RADAR) },
                 color = if (!showOfflineMap) NeonEmeraldContainer else PitchSurface,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
@@ -168,10 +198,11 @@ fun RadarCompassPane(
                 ),
                 modifier = Modifier
                     .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
                     .testTag("subtab_compass_radar")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -192,7 +223,7 @@ fun RadarCompassPane(
             }
 
             Surface(
-                onClick = { showOfflineMap = true },
+                onClick = { onSelectRadarSubTab(RadarSubTab.OFFLINE_MAP) },
                 color = if (showOfflineMap) CyberCyanContainer else PitchSurface,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
@@ -201,10 +232,11 @@ fun RadarCompassPane(
                 ),
                 modifier = Modifier
                     .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
                     .testTag("subtab_offline_map")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -230,10 +262,16 @@ fun RadarCompassPane(
                 selectedChannel = selectedChannel,
                 localCallsign = localCallsign,
                 localGeoFix = freshLocalFix,
+                deviceAzimuthDegrees = deviceAzimuthDegrees,
                 connectedPeers = connectedPeers,
                 sharedMapPins = sharedMapPins,
+                guidedMeetingPin = activeGuidedPin,
+                mapFocusPinRequestId = mapFocusPinRequestId,
                 onSelectPeer = onSelectPeer,
                 onShareMapPin = onShareMapPin,
+                onGuideToMeetingPin = onGuideToMeetingPin,
+                onClearGuidedMeetingPin = onClearGuidedMeetingPin,
+                onOpenFullCompass = { onSelectRadarSubTab(RadarSubTab.COMPASS_RADAR) },
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -265,13 +303,73 @@ fun RadarCompassPane(
             )
         }
 
-        // Central Tactical Compass (GPS Satellite) OR Indoor Proximity Radar (Hot/Cold)
+        // Active Meeting Pin Guidance Banner in Compass mode
+        if (activeGuidedPin != null) {
+            Surface(
+                color = TacticalCrimsonContainer,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, TacticalCrimson),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("compass_guided_pin_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocationOn,
+                            contentDescription = null,
+                            tint = TacticalCrimson,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.guidance_active_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TacticalCrimson,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${activeGuidedPin.label} · por ${activeGuidedPin.senderName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onClearGuidedMeetingPin,
+                        modifier = Modifier.testTag("compass_clear_pin_guidance_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.guidance_clear_action),
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Central Tactical Compass (Meeting Pin OR GPS Satellite Peer) OR Indoor Proximity Radar (Hot/Cold)
         Surface(
             color = PitchSurface,
             shape = RoundedCornerShape(22.dp),
             border = BorderStroke(
                 1.dp,
                 when {
+                    activeGuidedPin != null -> TacticalCrimson.copy(alpha = 0.75f)
                     bearingDistance != null -> NeonEmerald.copy(alpha = 0.65f)
                     selectedPeer != null -> CyberCyan.copy(alpha = 0.65f)
                     else -> PitchSurfaceBorder
@@ -288,11 +386,13 @@ fun RadarCompassPane(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val modeBadgeText = when {
+                    activeGuidedPin != null -> stringResource(R.string.guidance_active_badge)
                     selectedPeer == null -> "BRÚJULA MAGNÉTICA LOCAL"
                     bearingDistance != null -> stringResource(R.string.proximity_mode_gps)
                     else -> stringResource(R.string.proximity_mode_indoor)
                 }
                 val modeBadgeColor = when {
+                    activeGuidedPin != null -> TacticalCrimson
                     bearingDistance != null -> NeonEmerald
                     selectedPeer != null -> CyberCyan
                     else -> TextSecondary
@@ -309,7 +409,11 @@ fun RadarCompassPane(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = if (bearingDistance != null) Icons.Rounded.GpsFixed else Icons.Rounded.Radar,
+                            imageVector = when {
+                                activeGuidedPin != null -> Icons.Rounded.LocationOn
+                                bearingDistance != null -> Icons.Rounded.GpsFixed
+                                else -> Icons.Rounded.Radar
+                            },
                             contentDescription = null,
                             tint = modeBadgeColor,
                             modifier = Modifier.size(14.dp)
@@ -324,7 +428,14 @@ fun RadarCompassPane(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (selectedPeer != null && bearingDistance != null) {
+                if (activeGuidedPin != null) {
+                    // MODE 0: Offline Directional Guidance toward exact Meeting Pin
+                    MeetingPinCompassDial(
+                        deviceAzimuthDegrees = deviceAzimuthDegrees,
+                        bearingDistance = pinBearingDistance,
+                        pin = activeGuidedPin
+                    )
+                } else if (selectedPeer != null && bearingDistance != null) {
                     // MODE 1: Offline Satellite GPS Directional Compass
                     GpsDirectionalCompassDial(
                         deviceAzimuthDegrees = deviceAzimuthDegrees,
@@ -712,6 +823,172 @@ private fun GpsDirectionalCompassDial(
                 ) {
                     Text(
                         text = "📍 ${targetPeer.zoneLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyberCyan,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingPinCompassDial(
+    deviceAzimuthDegrees: Float,
+    bearingDistance: BearingDistanceResult?,
+    pin: SharedMapPin
+) {
+    val relativeAngle = if (bearingDistance != null) {
+        (bearingDistance.bearingDegrees - deviceAzimuthDegrees + 360f) % 360f
+    } else {
+        (-deviceAzimuthDegrees + 360f) % 360f
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(236.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension / 2f - 8.dp.toPx()
+
+                drawCircle(color = PitchBlack, radius = radius, center = center)
+                drawCircle(
+                    color = TacticalCrimson.copy(alpha = 0.55f),
+                    radius = radius,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                drawCircle(
+                    color = NeonEmerald.copy(alpha = 0.16f),
+                    radius = radius * 0.68f,
+                    center = center,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+
+                // Rotating North-referenced compass tick ring
+                rotate(degrees = -deviceAzimuthDegrees, pivot = center) {
+                    for (deg in 0 until 360 step 10) {
+                        val isCardinal = deg % 90 == 0
+                        val isMajor = deg % 30 == 0
+                        val rad = (deg - 90) * (PI / 180.0)
+                        val cosA = cos(rad).toFloat()
+                        val sinA = sin(rad).toFloat()
+                        val innerFactor = when {
+                            isCardinal -> 0.80f
+                            isMajor -> 0.86f
+                            else -> 0.91f
+                        }
+                        val tickColor = when {
+                            deg == 0 -> TacticalCrimson
+                            isCardinal -> CyberCyan
+                            else -> TextMuted.copy(alpha = 0.6f)
+                        }
+                        drawLine(
+                            color = tickColor,
+                            start = Offset(center.x + radius * innerFactor * cosA, center.y + radius * innerFactor * sinA),
+                            end = Offset(center.x + radius * 0.96f * cosA, center.y + radius * 0.96f * sinA),
+                            strokeWidth = if (isCardinal) 3.dp.toPx() else 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    val northPath = Path().apply {
+                        moveTo(center.x, center.y - radius * 0.98f)
+                        lineTo(center.x - 6.dp.toPx(), center.y - radius * 0.83f)
+                        lineTo(center.x + 6.dp.toPx(), center.y - radius * 0.83f)
+                        close()
+                    }
+                    drawPath(northPath, color = TacticalCrimson)
+                }
+
+                // Directional arrow pointing physically toward the Meeting Pin
+                rotate(degrees = relativeAngle, pivot = center) {
+                    val arrowColor = if (bearingDistance != null) NeonEmerald else TacticalAmber
+                    val arrowTipY = center.y - radius * 0.72f
+                    val arrowTailY = center.y + radius * 0.34f
+                    val arrowWingX = 20.dp.toPx()
+
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(arrowColor.copy(alpha = 0.45f), Color.Transparent),
+                            center = Offset(center.x, arrowTipY + 12.dp.toPx()),
+                            radius = 38.dp.toPx()
+                        ),
+                        radius = 38.dp.toPx(),
+                        center = Offset(center.x, arrowTipY + 12.dp.toPx())
+                    )
+
+                    val arrowPath = Path().apply {
+                        moveTo(center.x, arrowTipY)
+                        lineTo(center.x + arrowWingX, center.y + 12.dp.toPx())
+                        lineTo(center.x, center.y - 4.dp.toPx())
+                        lineTo(center.x - arrowWingX, center.y + 12.dp.toPx())
+                        close()
+                    }
+                    drawPath(path = arrowPath, color = arrowColor)
+
+                    drawLine(
+                        color = CyberCyan,
+                        start = Offset(center.x, center.y - 2.dp.toPx()),
+                        end = Offset(center.x, arrowTailY),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(color = CyberCyan, radius = 5.dp.toPx(), center = center)
+                }
+            }
+        }
+
+        if (bearingDistance != null) {
+            Text(
+                text = TacticalSensorLocationEngine.formatDistanceMeters(bearingDistance.distanceMeters),
+                style = MaterialTheme.typography.displaySmall,
+                color = NeonEmerald,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "📍 ${pin.label} • Rumbo ${bearingDistance.cardinalLabel} (${bearingDistance.bearingDegrees.toInt()}°)",
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                textAlign = TextAlign.Center
+            )
+        } else {
+            Text(
+                text = "Buscando señal GPS local…",
+                style = MaterialTheme.typography.titleMedium,
+                color = TacticalAmber,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "📍 ${pin.label} (${String.format("%.5f, %.5f", pin.latitude, pin.longitude)})",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Marcado por ${pin.senderName}",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary
+            )
+            if (pin.zoneLabel.isNotBlank()) {
+                Surface(
+                    color = CyberCyanContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = "📍 ${pin.zoneLabel}",
                         style = MaterialTheme.typography.labelMedium,
                         color = CyberCyan,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

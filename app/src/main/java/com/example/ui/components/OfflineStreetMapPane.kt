@@ -6,12 +6,14 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,8 +26,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddLocationAlt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
@@ -44,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +60,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -106,10 +117,16 @@ fun OfflineStreetMapPane(
     selectedChannel: Int,
     localCallsign: String,
     localGeoFix: GeoFix?,
+    deviceAzimuthDegrees: Float = 0f,
     connectedPeers: List<ConnectedPeer>,
     sharedMapPins: List<SharedMapPin>,
+    guidedMeetingPin: SharedMapPin? = null,
+    mapFocusPinRequestId: Long = 0L,
     onSelectPeer: (ConnectedPeer) -> Unit,
     onShareMapPin: (latitude: Double, longitude: Double, label: String) -> Unit,
+    onGuideToMeetingPin: (SharedMapPin) -> Unit = {},
+    onClearGuidedMeetingPin: () -> Unit = {},
+    onOpenFullCompass: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -138,9 +155,22 @@ fun OfflineStreetMapPane(
         sharedMapPins.filter { it.channel == selectedChannel }
     }
 
+    val activeGuidedPin = guidedMeetingPin?.takeIf { it.channel == selectedChannel }
+
     val selfIcon = remember(context) { createTacticalMarkerIcon(context, NeonEmerald.toArgb(), 18) }
     val peerIcon = remember(context) { createTacticalMarkerIcon(context, CyberCyan.toArgb(), 17) }
     val pinIcon = remember(context) { createTacticalMarkerIcon(context, TacticalCrimson.toArgb(), 19) }
+
+    LaunchedEffect(activeGuidedPin?.pinId, mapFocusPinRequestId, mapViewRef) {
+        val mv = mapViewRef ?: return@LaunchedEffect
+        val targetPin = activeGuidedPin ?: return@LaunchedEffect
+        hasCenteredOnGps = true
+        mv.controller.animateTo(
+            GeoPoint(targetPin.latitude, targetPin.longitude),
+            17.2,
+            450L
+        )
+    }
 
     DisposableEffect(lifecycleOwner, mapViewRef) {
         val observer = LifecycleEventObserver { _, event ->
@@ -164,31 +194,41 @@ fun OfflineStreetMapPane(
             .padding(horizontal = 14.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Subtle guidance bar
-        Surface(
-            color = PitchSurface,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, PitchSurfaceBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        if (activeGuidedPin != null) {
+            MeetingPinGuidanceHud(
+                pin = activeGuidedPin,
+                localGeoFix = localGeoFix,
+                deviceAzimuthDegrees = deviceAzimuthDegrees,
+                onOpenFullCompass = onOpenFullCompass,
+                onClearGuidance = onClearGuidedMeetingPin
+            )
+        } else {
+            // Subtle guidance bar
+            Surface(
+                color = PitchSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, PitchSurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.TouchApp,
-                    contentDescription = null,
-                    tint = CyberCyan,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = stringResource(R.string.map_long_press_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TouchApp,
+                        contentDescription = null,
+                        tint = CyberCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.map_long_press_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -216,11 +256,11 @@ fun OfflineStreetMapPane(
                             setMultiTouchControls(true)
                             minZoomLevel = 1.0
                             maxZoomLevel = 19.0
-                            controller.setZoom(16.0)
-                            val initialCenter = if (localGeoFix != null) {
-                                GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
-                            } else {
-                                GeoPoint(19.4326, -99.1332)
+                            controller.setZoom(if (activeGuidedPin != null) 17.2 else 16.0)
+                            val initialCenter = when {
+                                activeGuidedPin != null -> GeoPoint(activeGuidedPin.latitude, activeGuidedPin.longitude)
+                                localGeoFix != null -> GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                                else -> GeoPoint(19.4326, -99.1332)
                             }
                             controller.setCenter(initialCenter)
                             invalidate()
@@ -236,7 +276,7 @@ fun OfflineStreetMapPane(
                             if (darkTilesEnabled) TilesOverlay.INVERT_COLORS else null
                         )
 
-                        if (localGeoFix != null && !hasCenteredOnGps) {
+                        if (localGeoFix != null && !hasCenteredOnGps && activeGuidedPin == null) {
                             mapView.controller.animateTo(
                                 GeoPoint(localGeoFix.latitude, localGeoFix.longitude),
                                 16.5,
@@ -312,7 +352,7 @@ fun OfflineStreetMapPane(
                             }
                         }
 
-                        // Shared Rally Point Pins (PIN_MAP)
+                        // Shared Rally Point Pins (MEETING_PIN / PIN_MAP)
                         channelPins.forEach { pin ->
                             val distPart = if (localGeoFix != null) {
                                 val bd = TacticalSensorLocationEngine.calculateBearingAndDistance(
@@ -321,18 +361,27 @@ fun OfflineStreetMapPane(
                                     pin.latitude,
                                     pin.longitude
                                 )
-                                " • ${TacticalSensorLocationEngine.formatDistanceMeters(bd.distanceMeters)}"
+                                " • ${TacticalSensorLocationEngine.formatDistanceMeters(bd.distanceMeters)} (${bd.cardinalLabel})"
                             } else {
                                 ""
                             }
+                            val zonePart = if (pin.zoneLabel.isNotBlank()) " • ${pin.zoneLabel}" else ""
                             val pinMarker = Marker(mapView).apply {
                                 position = GeoPoint(pin.latitude, pin.longitude)
                                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                                 icon = pinIcon
                                 title = "📍 ${pin.label}"
-                                snippet = "Por ${pin.senderName}$distPart • ${formatPinTime(pin.timestamp)}"
+                                snippet = "Por ${pin.senderName}$zonePart$distPart • ${formatPinTime(pin.timestamp)}"
+                                setOnMarkerClickListener { m, _ ->
+                                    onGuideToMeetingPin(pin)
+                                    m.showInfoWindow()
+                                    true
+                                }
                             }
                             mapView.overlays.add(pinMarker)
+                            if (activeGuidedPin?.pinId == pin.pinId) {
+                                pinMarker.showInfoWindow()
+                            }
                         }
 
                         mapView.invalidate()
@@ -407,34 +456,42 @@ fun OfflineStreetMapPane(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 items(channelPins, key = { it.pinId }) { pin ->
+                    val isGuided = activeGuidedPin?.pinId == pin.pinId
                     Surface(
                         onClick = {
+                            onGuideToMeetingPin(pin)
                             mapViewRef?.controller?.animateTo(
                                 GeoPoint(pin.latitude, pin.longitude),
-                                17.0,
+                                17.2,
                                 450L
                             )
                         },
-                        color = TacticalCrimsonContainer,
+                        color = if (isGuided) NeonEmeraldContainer else TacticalCrimsonContainer,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, TacticalCrimson.copy(alpha = 0.7f)),
-                        modifier = Modifier.testTag("shared_pin_chip_${pin.pinId}")
+                        border = BorderStroke(
+                            if (isGuided) 1.5.dp else 1.dp,
+                            if (isGuided) NeonEmerald else TacticalCrimson.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("shared_pin_chip_${pin.pinId}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LocationOn,
                                 contentDescription = null,
-                                tint = TacticalCrimson,
+                                tint = if (isGuided) NeonEmerald else TacticalCrimson,
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
                                 text = "${pin.label} · ${pin.senderName}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextPrimary,
+                                color = if (isGuided) NeonEmerald else TextPrimary,
+                                fontWeight = if (isGuided) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -481,6 +538,42 @@ fun OfflineStreetMapPane(
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
+        }
+
+        // 1-Tap Action: Mark Meeting Point Here (uses live GPS fix or current map center)
+        Button(
+            onClick = {
+                val point = if (localGeoFix != null) {
+                    GeoPoint(localGeoFix.latitude, localGeoFix.longitude)
+                } else {
+                    val c = mapViewRef?.mapCenter
+                    if (c != null) GeoPoint(c.latitude, c.longitude) else GeoPoint(19.4326, -99.1332)
+                }
+                pendingPinPoint = point
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = TacticalCrimson,
+                contentColor = TextPrimary
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("mark_meeting_point_here_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AddLocationAlt,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.map_mark_meeting_here_button),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         Button(
@@ -590,6 +683,152 @@ fun OfflineStreetMapPane(
                 pendingPinPoint = null
             }
         )
+    }
+}
+
+@Composable
+private fun MeetingPinGuidanceHud(
+    pin: SharedMapPin,
+    localGeoFix: GeoFix?,
+    deviceAzimuthDegrees: Float,
+    onOpenFullCompass: () -> Unit,
+    onClearGuidance: () -> Unit
+) {
+    val bearingDistance = remember(localGeoFix, pin.latitude, pin.longitude) {
+        localGeoFix?.let { fix ->
+            TacticalSensorLocationEngine.calculateBearingAndDistance(
+                fromLat = fix.latitude,
+                fromLon = fix.longitude,
+                toLat = pin.latitude,
+                toLon = pin.longitude
+            )
+        }
+    }
+    val relativeAngle = if (bearingDistance != null) {
+        (bearingDistance.bearingDegrees - deviceAzimuthDegrees + 360f) % 360f
+    } else {
+        (-deviceAzimuthDegrees + 360f) % 360f
+    }
+
+    Surface(
+        color = NeonEmeraldContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.5.dp, NeonEmerald),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("map_guidance_hud")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Live offline directional arrow pointing toward the meeting pin
+            Box(
+                modifier = Modifier.size(44.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val radius = size.minDimension / 2f - 2.dp.toPx()
+                    drawCircle(
+                        color = PitchBlack,
+                        radius = radius,
+                        center = center
+                    )
+                    drawCircle(
+                        color = NeonEmerald,
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    rotate(degrees = relativeAngle, pivot = center) {
+                        val arrowPath = Path().apply {
+                            moveTo(center.x, center.y - radius * 0.72f)
+                            lineTo(center.x + 8.dp.toPx(), center.y + 6.dp.toPx())
+                            lineTo(center.x, center.y + 1.dp.toPx())
+                            lineTo(center.x - 8.dp.toPx(), center.y + 6.dp.toPx())
+                            close()
+                        }
+                        drawPath(arrowPath, color = NeonEmerald)
+                        drawLine(
+                            color = CyberCyan,
+                            start = Offset(center.x, center.y + 2.dp.toPx()),
+                            end = Offset(center.x, center.y + radius * 0.6f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "📍 ${pin.label} · ${pin.senderName}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val telemetryText = if (bearingDistance != null) {
+                    "${TacticalSensorLocationEngine.formatDistanceMeters(bearingDistance.distanceMeters)} • Rumbo ${bearingDistance.cardinalLabel} (${bearingDistance.bearingDegrees.toInt()}°)"
+                } else {
+                    String.format(Locale.US, "GPS: %.5f, %.5f", pin.latitude, pin.longitude)
+                }
+                Text(
+                    text = telemetryText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonEmerald,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                onClick = onOpenFullCompass,
+                color = PitchBlack,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, CyberCyan),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("map_guidance_open_compass_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Explore,
+                        contentDescription = null,
+                        tint = CyberCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.guidance_open_compass),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyberCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onClearGuidance,
+                modifier = Modifier.testTag("map_guidance_clear_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.guidance_clear_action),
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 

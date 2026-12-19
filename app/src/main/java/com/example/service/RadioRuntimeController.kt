@@ -14,6 +14,7 @@ import com.example.model.DeliveryStatus
 import com.example.model.IncomingBeaconState
 import com.example.model.MessageType
 import com.example.model.QuickAlertType
+import com.example.model.RadarSubTab
 import com.example.model.RadioMessage
 import com.example.model.RadioUiState
 import com.example.model.SharedMapPin
@@ -484,8 +485,57 @@ class RadioRuntimeController private constructor(private val appContext: Context
         _uiState.update { it.copy(selectedTab = tab) }
     }
 
+    fun selectRadarSubTab(subTab: RadarSubTab) {
+        _uiState.update { it.copy(selectedRadarSubTab = subTab) }
+    }
+
     fun selectRadarPeer(peer: ConnectedPeer) {
-        _uiState.update { it.copy(selectedRadarPeerNodeId = peer.nodeId) }
+        _uiState.update {
+            it.copy(
+                selectedRadarPeerNodeId = peer.nodeId,
+                guidedMeetingPin = null
+            )
+        }
+    }
+
+    fun guideToMeetingPin(pin: SharedMapPin) {
+        _uiState.update { state ->
+            val updatedPins = if (state.sharedMapPins.any { it.pinId == pin.pinId }) {
+                state.sharedMapPins
+            } else {
+                (state.sharedMapPins + pin).takeLast(30)
+            }
+            state.copy(
+                selectedTab = AppTab.RADAR_COMPASS,
+                selectedRadarSubTab = RadarSubTab.OFFLINE_MAP,
+                sharedMapPins = updatedPins,
+                guidedMeetingPin = pin,
+                mapFocusPinRequestId = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun guideToMeetingPinFromMessage(message: RadioMessage) {
+        val lat = message.pinLatitude ?: return
+        val lon = message.pinLongitude ?: return
+        val existing = _uiState.value.sharedMapPins.firstOrNull { it.pinId == message.messageId }
+        val pin = existing ?: SharedMapPin(
+            pinId = message.messageId,
+            senderId = message.senderId,
+            senderName = message.senderName,
+            channel = message.channel,
+            label = message.text.ifBlank { "Punto de Reunión" },
+            zoneLabel = message.pinZoneLabel.orEmpty(),
+            latitude = lat,
+            longitude = lon,
+            timestamp = message.timestamp,
+            hopCount = message.hopCount
+        )
+        guideToMeetingPin(pin)
+    }
+
+    fun clearGuidedMeetingPin() {
+        _uiState.update { it.copy(guidedMeetingPin = null) }
     }
 
     fun selectChannel(channel: Int) {
@@ -736,20 +786,46 @@ class RadioRuntimeController private constructor(private val appContext: Context
     fun shareMapPin(latitude: Double, longitude: Double, rawLabel: String) {
         val state = _uiState.value
         val label = rawLabel.trim().ifBlank { "Punto de Reunión" }.take(32)
+        val now = System.currentTimeMillis()
+        val pinId = UUID.randomUUID().toString()
         val pin = SharedMapPin(
-            pinId = UUID.randomUUID().toString(),
+            pinId = pinId,
             senderId = state.localNodeId,
             senderName = state.callsign,
             channel = state.selectedChannel,
             label = label,
+            zoneLabel = state.zoneLabel,
             latitude = latitude,
             longitude = longitude,
-            timestamp = System.currentTimeMillis(),
+            timestamp = now,
             hopCount = 0
         )
         _uiState.update { current ->
-            current.copy(sharedMapPins = (current.sharedMapPins + pin).takeLast(30))
+            current.copy(
+                sharedMapPins = (current.sharedMapPins + pin).takeLast(30),
+                guidedMeetingPin = pin,
+                mapFocusPinRequestId = now
+            )
         }
+
+        // Publish automatically as a highlighted interactive card in Live Chat on sender's phone
+        val chatPinMessage = RadioMessage(
+            messageId = pin.pinId,
+            senderId = pin.senderId,
+            senderName = pin.senderName,
+            channel = pin.channel,
+            type = MessageType.MEETING_PIN,
+            text = pin.label,
+            pinLatitude = pin.latitude,
+            pinLongitude = pin.longitude,
+            pinZoneLabel = pin.zoneLabel.takeIf { it.isNotBlank() },
+            timestamp = pin.timestamp,
+            hopCount = 0,
+            isFromMe = true,
+            deliveryStatus = DeliveryStatus.SENT
+        )
+        appendAndPersistMessage(chatPinMessage)
+
         meshManager.sendMapPin(pin)
         audioEngine.playAlertBeep()
         showTransientNotice(appContext.getString(R.string.map_pin_sent_notice, state.selectedChannel))
@@ -757,7 +833,10 @@ class RadioRuntimeController private constructor(private val appContext: Context
 
     fun removeMapPin(pinId: String) {
         _uiState.update { state ->
-            state.copy(sharedMapPins = state.sharedMapPins.filterNot { it.pinId == pinId })
+            state.copy(
+                sharedMapPins = state.sharedMapPins.filterNot { it.pinId == pinId },
+                guidedMeetingPin = if (state.guidedMeetingPin?.pinId == pinId) null else state.guidedMeetingPin
+            )
         }
     }
 
@@ -769,23 +848,31 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 state.copy(sharedMapPins = (state.sharedMapPins + pin).takeLast(30))
             }
         }
+
+        // Publish automatically into Live Chat on every connected phone in the channel
+        val chatPinMessage = RadioMessage(
+            messageId = pin.pinId,
+            senderId = pin.senderId,
+            senderName = pin.senderName,
+            channel = pin.channel,
+            type = MessageType.MEETING_PIN,
+            text = pin.label,
+            pinLatitude = pin.latitude,
+            pinLongitude = pin.longitude,
+            pinZoneLabel = pin.zoneLabel.takeIf { it.isNotBlank() },
+            timestamp = pin.timestamp,
+            hopCount = pin.hopCount,
+            isFromMe = false,
+            deliveryStatus = DeliveryStatus.DELIVERED
+        )
+        appendAndPersistMessage(chatPinMessage)
+
         audioEngine.playRxChirp()
         val notice = appContext.getString(R.string.map_pin_received_notice, pin.senderName, pin.label)
         if (isUiForeground) {
             showTransientNotice(notice)
         } else {
-            val alertMessage = RadioMessage(
-                messageId = pin.pinId,
-                senderId = pin.senderId,
-                senderName = pin.senderName,
-                channel = pin.channel,
-                type = MessageType.ALERT,
-                text = "📍 Pin de Reunión: ${pin.label}",
-                timestamp = pin.timestamp,
-                hopCount = pin.hopCount,
-                isFromMe = false
-            )
-            RadioNotificationHelper.showIncomingMessageNotification(appContext, alertMessage)
+            RadioNotificationHelper.showIncomingMessageNotification(appContext, chatPinMessage)
         }
     }
 
@@ -986,6 +1073,14 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 audioEngine.playAlertBeep()
                 if (isUiForeground) {
                     showTransientNotice("${message.senderName}: ${message.text}")
+                }
+            }
+            MessageType.MEETING_PIN -> {
+                audioEngine.playRxChirp()
+                if (isUiForeground) {
+                    showTransientNotice(
+                        appContext.getString(R.string.map_pin_received_notice, message.senderName, message.text)
+                    )
                 }
             }
             MessageType.TEXT -> {

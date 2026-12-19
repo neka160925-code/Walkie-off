@@ -356,6 +356,7 @@ fun RadioLinkScreen(
                         if (uiState.selectedTab == AppTab.RADAR_COMPASS) {
                             RadarCompassPane(
                                 selectedChannel = uiState.selectedChannel,
+                                selectedRadarSubTab = uiState.selectedRadarSubTab,
                                 localCallsign = uiState.callsign,
                                 zoneLabel = uiState.zoneLabel,
                                 localGeoFix = uiState.localGeoFix,
@@ -364,8 +365,13 @@ fun RadioLinkScreen(
                                 connectedPeers = uiState.connectedPeers,
                                 selectedPeer = uiState.selectedRadarPeer,
                                 sharedMapPins = uiState.sharedMapPins,
+                                guidedMeetingPin = uiState.guidedMeetingPin,
+                                mapFocusPinRequestId = uiState.mapFocusPinRequestId,
                                 beaconFlashEnabled = uiState.beaconFlashEnabled,
+                                onSelectRadarSubTab = viewModel::selectRadarSubTab,
                                 onSelectPeer = viewModel::selectRadarPeer,
+                                onGuideToMeetingPin = viewModel::guideToMeetingPin,
+                                onClearGuidedMeetingPin = viewModel::clearGuidedMeetingPin,
                                 onUpdateZoneLabel = viewModel::updateZoneLabel,
                                 onToggleBeaconFlash = viewModel::toggleBeaconFlash,
                                 onSendBeaconClick = viewModel::sendBeaconToSelectedPeer,
@@ -387,6 +393,7 @@ fun RadioLinkScreen(
                                 onOpenPeersSheet = { showPeersSheet = true },
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
+                                onOpenMeetingPinInMap = viewModel::guideToMeetingPinFromMessage,
                                 localCallsign = uiState.callsign,
                                 modifier = Modifier
                                     .weight(0.54f)
@@ -485,6 +492,7 @@ fun RadioLinkScreen(
                                 onOpenPeersSheet = { showPeersSheet = true },
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
+                                onOpenMeetingPinInMap = viewModel::guideToMeetingPinFromMessage,
                                 localCallsign = uiState.callsign,
                                 onInputFocusChanged = { focused ->
                                     isChatInputFocused = focused
@@ -497,6 +505,7 @@ fun RadioLinkScreen(
                         AppTab.RADAR_COMPASS -> {
                             RadarCompassPane(
                                 selectedChannel = uiState.selectedChannel,
+                                selectedRadarSubTab = uiState.selectedRadarSubTab,
                                 localCallsign = uiState.callsign,
                                 zoneLabel = uiState.zoneLabel,
                                 localGeoFix = uiState.localGeoFix,
@@ -505,8 +514,13 @@ fun RadioLinkScreen(
                                 connectedPeers = uiState.connectedPeers,
                                 selectedPeer = uiState.selectedRadarPeer,
                                 sharedMapPins = uiState.sharedMapPins,
+                                guidedMeetingPin = uiState.guidedMeetingPin,
+                                mapFocusPinRequestId = uiState.mapFocusPinRequestId,
                                 beaconFlashEnabled = uiState.beaconFlashEnabled,
+                                onSelectRadarSubTab = viewModel::selectRadarSubTab,
                                 onSelectPeer = viewModel::selectRadarPeer,
+                                onGuideToMeetingPin = viewModel::guideToMeetingPin,
+                                onClearGuidedMeetingPin = viewModel::clearGuidedMeetingPin,
                                 onUpdateZoneLabel = viewModel::updateZoneLabel,
                                 onToggleBeaconFlash = viewModel::toggleBeaconFlash,
                                 onSendBeaconClick = viewModel::sendBeaconToSelectedPeer,

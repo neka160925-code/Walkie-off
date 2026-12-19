@@ -155,6 +155,13 @@
     <string name="map_toggle_theme_cd">Alternar estilo oscuro o claro del mapa</string>
     <string name="map_pin_received_notice">📍 %1$s compartió un Pin: %2$s</string>
     <string name="map_pin_sent_notice">📍 Pin de Reunión enviado al canal CH-%1$d</string>
+    <string name="map_mark_meeting_here_button">📍 Marcar Lugar de Reunión Aquí</string>
+    <string name="chat_meeting_pin_badge">PUNTO DE REUNIÓN</string>
+    <string name="chat_meeting_pin_headline">📍 Punto de Reunión marcado por %1$s · %2$s</string>
+    <string name="chat_meeting_pin_guide_button">🧭 Ver y Guiar en el Mapa</string>
+    <string name="guidance_active_badge">GUIANDO A PUNTO DE REUNIÓN</string>
+    <string name="guidance_open_compass">Brújula</string>
+    <string name="guidance_clear_action">Quitar guía</string>
 
     <!-- Actualizaciones desde GitHub Releases -->
     <string name="update_section_title">Actualizaciones de la App</string>

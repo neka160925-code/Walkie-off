@@ -6,8 +6,10 @@ import com.example.model.AppTab
 import com.example.model.ChatTarget
 import com.example.model.ConnectedPeer
 import com.example.model.QuickAlertType
+import com.example.model.RadarSubTab
 import com.example.model.RadioMessage
 import com.example.model.RadioUiState
+import com.example.model.SharedMapPin
 import com.example.service.RadioRuntimeController
 import kotlinx.coroutines.flow.StateFlow
 
@@ -23,7 +25,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) = controller.selectTab(tab)
 
+    fun selectRadarSubTab(subTab: RadarSubTab) = controller.selectRadarSubTab(subTab)
+
     fun selectRadarPeer(peer: ConnectedPeer) = controller.selectRadarPeer(peer)
+
+    fun guideToMeetingPin(pin: SharedMapPin) = controller.guideToMeetingPin(pin)
+
+    fun guideToMeetingPinFromMessage(message: RadioMessage) =
+        controller.guideToMeetingPinFromMessage(message)
+
+    fun clearGuidedMeetingPin() = controller.clearGuidedMeetingPin()
 
     fun selectChannel(channel: Int) = controller.selectChannel(channel)
 

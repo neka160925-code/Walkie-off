@@ -151,6 +151,7 @@ object RadioNotificationHelper {
             message.isPrivate -> "🔒 Privado · ${message.senderName}"
             message.type == MessageType.VOICE -> "🎙️ Nota de voz · ${message.senderName} (CH-${message.channel})"
             message.type == MessageType.ALERT -> "⚠️ Alerta · ${message.senderName} (CH-${message.channel})"
+            message.type == MessageType.MEETING_PIN -> "📍 Punto de Reunión · ${message.senderName} (CH-${message.channel})"
             else -> "📻 CH-${message.channel} · ${message.senderName}"
         }
 
@@ -158,6 +159,10 @@ object RadioNotificationHelper {
             MessageType.VOICE -> {
                 val secs = (message.durationMs / 1000L).coerceAtLeast(1L)
                 "Audio Walkie-Talkie (${secs}s) · Toca para abrir y volver a escuchar"
+            }
+            MessageType.MEETING_PIN -> {
+                val zonePart = message.pinZoneLabel?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                "📍 ${message.text}$zonePart · Toca para ver y guiar en el mapa"
             }
             MessageType.ALERT -> message.text
             MessageType.TEXT -> message.text

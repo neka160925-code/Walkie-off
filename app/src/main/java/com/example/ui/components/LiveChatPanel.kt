@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,11 +34,15 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -135,6 +140,7 @@ fun LiveChatSection(
     onOpenPeersSheet: () -> Unit,
     onSendTextMessage: (String) -> Unit,
     onTogglePlayVoice: (RadioMessage) -> Unit,
+    onOpenMeetingPinInMap: (RadioMessage) -> Unit = {},
     localCallsign: String = "",
     onInputFocusChanged: (Boolean) -> Unit = {},
     autoScrollKey: Any = Unit,
@@ -207,6 +213,7 @@ fun LiveChatSection(
                             isPlaying = playingMessageId == msg.messageId,
                             playbackProgress = if (playingMessageId == msg.messageId) playbackProgress else 0f,
                             onPlayClick = { onTogglePlayVoice(msg) },
+                            onOpenMeetingPinClick = { onOpenMeetingPinInMap(msg) },
                             onSenderClick = {
                                 if (!msg.isFromMe && msg.senderId.isNotBlank()) {
                                     onSelectChatTarget(
@@ -415,12 +422,15 @@ private fun RadioMessageCard(
     isPlaying: Boolean,
     playbackProgress: Float,
     onPlayClick: () -> Unit,
+    onOpenMeetingPinClick: () -> Unit,
     onSenderClick: () -> Unit
 ) {
     val alignment = if (message.isFromMe) Alignment.End else Alignment.Start
     val isAlert = message.type == MessageType.ALERT
+    val isMeetingPin = message.type == MessageType.MEETING_PIN
 
     val containerColor = when {
+        isMeetingPin -> TacticalCrimsonContainer
         isAlert && message.alertType == QuickAlertType.CAUTION -> TacticalAmberContainer
         isAlert && message.alertType == QuickAlertType.RALLY -> CyberCyanContainer
         isAlert -> NeonEmeraldContainer
@@ -430,6 +440,7 @@ private fun RadioMessageCard(
     }
 
     val borderColor = when {
+        isMeetingPin -> TacticalCrimson.copy(alpha = 0.85f)
         isAlert && message.alertType == QuickAlertType.CAUTION -> TacticalAmber.copy(alpha = 0.7f)
         isAlert && message.alertType == QuickAlertType.RALLY -> CyberCyan.copy(alpha = 0.7f)
         isAlert -> NeonEmerald.copy(alpha = 0.7f)
@@ -587,6 +598,99 @@ private fun RadioMessageCard(
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+
+                    MessageType.MEETING_PIN -> {
+                        val coordsText = if (message.pinLatitude != null && message.pinLongitude != null) {
+                            String.format(Locale.US, "%.5f, %.5f", message.pinLatitude, message.pinLongitude)
+                        } else {
+                            ""
+                        }
+                        val locationSummary = when {
+                            !message.pinZoneLabel.isNullOrBlank() && coordsText.isNotBlank() ->
+                                "${message.pinZoneLabel} ($coordsText)"
+                            !message.pinZoneLabel.isNullOrBlank() -> message.pinZoneLabel
+                            coordsText.isNotBlank() -> coordsText
+                            else -> "Mapa Offline"
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                color = PitchBlack.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, TacticalCrimson.copy(alpha = 0.7f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocationOn,
+                                        contentDescription = null,
+                                        tint = TacticalCrimson,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.chat_meeting_pin_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TacticalCrimson,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = stringResource(
+                                    R.string.chat_meeting_pin_headline,
+                                    displaySenderName,
+                                    locationSummary
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            if (message.text.isNotBlank() &&
+                                !message.text.equals("Punto de Reunión", ignoreCase = true)
+                            ) {
+                                Text(
+                                    text = "Etiqueta: ${message.text}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CyberCyan,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            if (message.pinLatitude != null && message.pinLongitude != null) {
+                                Button(
+                                    onClick = onOpenMeetingPinClick,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = NeonEmerald,
+                                        contentColor = PitchBlack
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("guide_meeting_pin_button_${message.messageId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Explore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.chat_meeting_pin_guide_button),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     MessageType.TEXT -> {

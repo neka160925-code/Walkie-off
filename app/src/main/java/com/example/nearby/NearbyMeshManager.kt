@@ -252,12 +252,14 @@ class NearbyMeshManager(
         val targets = nearbyEndpointsOnly()
 
         val json = JSONObject().apply {
-            put("packetType", PACKET_PIN_MAP)
+            put("packetType", PACKET_MEETING_PIN)
+            put("type", PACKET_MEETING_PIN)
             put("messageId", pin.pinId)
             put("senderId", pin.senderId)
             put("senderName", pin.senderName)
             put("channel", pin.channel)
             put("label", pin.label)
+            put("zoneLabel", pin.zoneLabel)
             put("lat", pin.latitude)
             put("lon", pin.longitude)
             put("timestamp", pin.timestamp)
@@ -776,7 +778,7 @@ class NearbyMeshManager(
                 handlePingLocatePacket(fromEndpointId, obj)
             }
 
-            PACKET_PIN_MAP -> {
+            PACKET_MEETING_PIN, PACKET_PIN_MAP -> {
                 handlePinMapPacket(fromEndpointId, obj)
             }
         }
@@ -789,7 +791,8 @@ class NearbyMeshManager(
         val senderId = obj.optString("senderId")
         val senderName = resolveSenderAlias(senderId, obj.optString("senderName", ""))
         val channel = obj.optInt("channel", activeChannel)
-        val label = obj.optString("label", "Punto de Reunión")
+        val label = obj.optString("label", "Punto de Reunión").ifBlank { "Punto de Reunión" }
+        val zoneLabel = obj.optString("zoneLabel", "").trim()
         val lat = obj.optDouble("lat", Double.NaN)
         val lon = obj.optDouble("lon", Double.NaN)
         val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
@@ -823,6 +826,7 @@ class NearbyMeshManager(
             senderName = senderName,
             channel = channel,
             label = label,
+            zoneLabel = zoneLabel,
             latitude = lat,
             longitude = lon,
             timestamp = timestamp,
@@ -1348,6 +1352,7 @@ class NearbyMeshManager(
         private const val PACKET_VOICE_META = "VOICE_META"
         private const val PACKET_ACK = "ACK"
         private const val PACKET_PING_LOCATE = "PING_LOCATE"
+        private const val PACKET_MEETING_PIN = "MEETING_PIN"
         private const val PACKET_PIN_MAP = "PIN_MAP"
     }
 }

@@ -42,6 +42,17 @@ class LocalHistoryStore(private val context: Context) {
                         )
                     }.getOrDefault(DeliveryStatus.SENT)
                     val alertKey = obj.optString("alertType").takeIf { it.isNotBlank() }
+                    val pinLat = if (obj.has("pinLatitude")) {
+                        obj.optDouble("pinLatitude", Double.NaN).takeIf { !it.isNaN() }
+                    } else {
+                        null
+                    }
+                    val pinLon = if (obj.has("pinLongitude")) {
+                        obj.optDouble("pinLongitude", Double.NaN).takeIf { !it.isNaN() }
+                    } else {
+                        null
+                    }
+                    val pinZone = obj.optString("pinZoneLabel").takeIf { it.isNotBlank() }
                     add(
                         RadioMessage(
                             messageId = obj.getString("messageId"),
@@ -55,6 +66,9 @@ class LocalHistoryStore(private val context: Context) {
                             alertType = alertKey?.let { QuickAlertType.fromWireKey(it) },
                             audioFilePath = audioPath,
                             durationMs = obj.optLong("durationMs", 0L),
+                            pinLatitude = pinLat,
+                            pinLongitude = pinLon,
+                            pinZoneLabel = pinZone,
                             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                             hopCount = obj.optInt("hopCount", 0),
                             isFromMe = obj.optBoolean("isFromMe", false),
@@ -84,6 +98,13 @@ class LocalHistoryStore(private val context: Context) {
                     put("alertType", msg.alertType?.wireKey.orEmpty())
                     put("audioFilePath", msg.audioFilePath.orEmpty())
                     put("durationMs", msg.durationMs)
+                    if (msg.pinLatitude != null && msg.pinLongitude != null) {
+                        put("pinLatitude", msg.pinLatitude)
+                        put("pinLongitude", msg.pinLongitude)
+                    }
+                    if (!msg.pinZoneLabel.isNullOrBlank()) {
+                        put("pinZoneLabel", msg.pinZoneLabel)
+                    }
                     put("timestamp", msg.timestamp)
                     put("hopCount", msg.hopCount)
                     put("isFromMe", msg.isFromMe)
