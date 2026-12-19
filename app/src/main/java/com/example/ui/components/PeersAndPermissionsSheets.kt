@@ -574,11 +574,11 @@ fun ConnectedPeersBottomSheet(
                 items(peers, key = { it.endpointId }) { peer ->
                     val isDmActive = activeChatTarget is ChatTarget.PrivatePeer &&
                         activeChatTarget.nodeId == peer.nodeId
-                    val signalText = when (peer.signalBars) {
-                        4 -> stringResource(R.string.signal_excellent)
-                        3 -> stringResource(R.string.signal_good)
-                        2 -> stringResource(R.string.signal_fair)
-                        else -> stringResource(R.string.signal_weak)
+                    val quality = peer.signalQuality
+                    val qualityColor = when (peer.signalBars) {
+                        4 -> NeonEmerald
+                        3 -> TacticalAmber
+                        else -> TacticalCrimson
                     }
                     Surface(
                         onClick = {
@@ -608,17 +608,28 @@ fun ConnectedPeersBottomSheet(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 SignalBarsMini(bars = peer.signalBars)
-                                Column {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = peer.callsign,
                                         style = MaterialTheme.typography.titleMedium,
                                         color = TextPrimary
                                     )
-                                    Text(
-                                        text = "$signalText • ${peer.rttMs} ms • ${if (peer.isHighBandwidth) "Wi-Fi Direct / LAN" else "Bluetooth"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${quality.emoji} ${quality.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = qualityColor,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "• ${peer.linkEngine.label} • ${peer.rttMs} ms",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                    }
                                 }
                             }
                             Surface(

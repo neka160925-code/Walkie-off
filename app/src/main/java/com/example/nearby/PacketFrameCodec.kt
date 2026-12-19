@@ -15,14 +15,17 @@ import java.util.UUID
 sealed interface DecodedSocketPacket {
     data class JsonControl(val json: JSONObject) : DecodedSocketPacket
     data class VoiceTransfer(val metaJson: JSONObject, val audioFile: File) : DecodedSocketPacket
+    data class ImageTransfer(val metaJson: JSONObject, val imageFile: File) : DecodedSocketPacket
 }
 
 object PacketFrameCodec {
 
     private const val FRAME_JSON: Byte = 1
     private const val FRAME_VOICE: Byte = 2
+    private const val FRAME_IMAGE: Byte = 3
     private const val MAX_JSON_BYTES = 256 * 1024
     private const val MAX_AUDIO_BYTES = 4 * 1024 * 1024
+    private const val MAX_IMAGE_BYTES = 512 * 1024
 
     fun writeJsonFrame(output: OutputStream, json: JSONObject) {
         val dos = DataOutputStream(BufferedOutputStream(output))
@@ -53,6 +56,22 @@ object PacketFrameCodec {
         dos.flush()
     }
 
+    fun writeImageFrame(output: OutputStream, metaJson: JSONObject, imageFile: File) {
+        val dos = DataOutputStream(BufferedOutputStream(output))
+        writeImageFrame(dos, metaJson, imageFile)
+    }
+
+    fun writeImageFrame(dos: DataOutputStream, metaJson: JSONObject, imageFile: File) {
+        val metaBytes = metaJson.toString().toByteArray(StandardCharsets.UTF_8)
+        val imageBytes = imageFile.readBytes()
+        dos.writeByte(FRAME_IMAGE.toInt())
+        dos.writeInt(metaBytes.size)
+        dos.write(metaBytes)
+        dos.writeInt(imageBytes.size)
+        dos.write(imageBytes)
+        dos.flush()
+    }
+
     fun readFrame(input: InputStream, voiceClipsDir: File): DecodedSocketPacket? {
         val dis = DataInputStream(BufferedInputStream(input))
         return readFrame(dis, voiceClipsDir)
@@ -79,6 +98,18 @@ object PacketFrameCodec {
                 val dest = File(voiceClipsDir, "rx_wifi_${msgId.take(12)}.m4a")
                 FileOutputStream(dest).use { it.write(audioBytes) }
                 DecodedSocketPacket.VoiceTransfer(json, dest)
+            }
+            FRAME_IMAGE -> {
+                val imageLen = dis.readInt()
+                if (imageLen <= 0 || imageLen > MAX_IMAGE_BYTES) return null
+                val imageBytes = ByteArray(imageLen)
+                dis.readFully(imageBytes)
+                val imagesDir = File(voiceClipsDir.parentFile ?: voiceClipsDir, "chat_images")
+                if (!imagesDir.exists()) imagesDir.mkdirs()
+                val msgId = json.optString("messageId").ifBlank { UUID.randomUUID().toString() }
+                val dest = File(imagesDir, "rx_img_${msgId.take(12)}.jpg")
+                FileOutputStream(dest).use { it.write(imageBytes) }
+                DecodedSocketPacket.ImageTransfer(json, dest)
             }
             else -> null
         }

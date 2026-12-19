@@ -443,27 +443,47 @@ private fun LivePeersMiniStrip(
             items(connectedPeers, key = { it.endpointId }) { peer ->
                 val isSelectedDm = activeChatTarget is ChatTarget.PrivatePeer &&
                     activeChatTarget.nodeId == peer.nodeId
+                val quality = peer.signalQuality
+                val qualityColor = when (peer.signalBars) {
+                    4 -> NeonEmerald
+                    3 -> TacticalAmber
+                    else -> TacticalCrimson
+                }
                 Surface(
                     onClick = { onPeerClick(peer) },
                     color = if (isSelectedDm) CyberCyanContainer else PitchSurfaceElevated,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (isSelectedDm) CyberCyan else NeonEmerald.copy(alpha = 0.45f)
+                        if (isSelectedDm) CyberCyan else qualityColor.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier.testTag("peer_chip_${peer.nodeId}")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SignalBarsMini(bars = peer.signalBars)
                         Text(
-                            text = peer.callsign,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isSelectedDm) CyberCyan else TextPrimary
+                            text = quality.emoji,
+                            style = MaterialTheme.typography.labelSmall
                         )
+                        Column {
+                            Text(
+                                text = peer.callsign,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isSelectedDm) CyberCyan else TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${quality.label} • ${peer.linkEngine.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelectedDm) CyberCyan.copy(alpha = 0.9f) else TextSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }

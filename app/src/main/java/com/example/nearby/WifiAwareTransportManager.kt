@@ -51,7 +51,8 @@ class WifiAwareTransportManager(
     private val context: Context,
     private val voiceClipsDir: File,
     private val onJsonPacketReceived: (transportId: String, json: JSONObject) -> Unit,
-    private val onVoicePacketReceived: (transportId: String, metaJson: JSONObject, audioFile: File) -> Unit
+    private val onVoicePacketReceived: (transportId: String, metaJson: JSONObject, audioFile: File) -> Unit,
+    private val onImagePacketReceived: (transportId: String, metaJson: JSONObject, imageFile: File) -> Unit = { _, _, _ -> }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -158,6 +159,23 @@ class WifiAwareTransportManager(
                     }
                 }.onFailure { e ->
                     Log.d(TAG, "Envío Wi-Fi Aware audio falló para ${link.peerKey}: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun sendImageToAll(metaJson: JSONObject, imageFile: File, excludeTransportId: String? = null) {
+        if (activeLinks.isEmpty() || !imageFile.exists()) return
+        scope.launch {
+            activeLinks.values.forEach { link ->
+                if (link.peerKey == excludeTransportId) return@forEach
+                runCatching {
+                    link.network.socketFactory.createSocket(link.address, link.port).use { socket ->
+                        socket.soTimeout = SOCKET_TIMEOUT_MS
+                        PacketFrameCodec.writeImageFrame(socket.getOutputStream(), metaJson, imageFile)
+                    }
+                }.onFailure { e ->
+                    Log.d(TAG, "Envío Wi-Fi Aware imagen falló para ${link.peerKey}: ${e.message}")
                 }
             }
         }
@@ -383,6 +401,9 @@ class WifiAwareTransportManager(
                     }
                     is DecodedSocketPacket.VoiceTransfer -> {
                         onVoicePacketReceived(transportId, packet.metaJson, packet.audioFile)
+                    }
+                    is DecodedSocketPacket.ImageTransfer -> {
+                        onImagePacketReceived(transportId, packet.metaJson, packet.imageFile)
                     }
                     null -> Unit
                 }

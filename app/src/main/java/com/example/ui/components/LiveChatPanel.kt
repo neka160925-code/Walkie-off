@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
@@ -39,22 +42,31 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,13 +74,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.example.model.ChatTarget
 import com.example.model.ConnectedPeer
 import com.example.model.DeliveryStatus
@@ -141,16 +162,35 @@ fun LiveChatSection(
     onSendTextMessage: (String) -> Unit,
     onTogglePlayVoice: (RadioMessage) -> Unit,
     onOpenMeetingPinInMap: (RadioMessage) -> Unit = {},
+    onPickGalleryPhoto: () -> Unit = {},
+    onTakeCameraPhoto: () -> Unit = {},
     localCallsign: String = "",
     onInputFocusChanged: (Boolean) -> Unit = {},
     autoScrollKey: Any = Unit,
     modifier: Modifier = Modifier
 ) {
     val channelMessages = messages.filter { it.channel == selectedChannel }
+    val pendingCount = channelMessages.count {
+        it.isFromMe && it.deliveryStatus == DeliveryStatus.PENDING
+    }
+    val hasExpiringVoice = channelMessages.any {
+        it.type == MessageType.VOICE && it.audioExpiresAtMs != null
+    }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasExpiringVoice) {
+        if (!hasExpiringVoice) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
     val peerAliasByNodeId = connectedPeers.associate { it.nodeId to it.callsign }
     val lastMessageId = channelMessages.lastOrNull()?.messageId
     val listState = rememberLazyListState()
     var messageDraft by rememberSaveable { mutableStateOf("") }
+    var showPhotoChooserDialog by rememberSaveable { mutableStateOf(false) }
+    var zoomedImagePath by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(channelMessages.size, lastMessageId, selectedChannel, autoScrollKey) {
         if (channelMessages.isNotEmpty()) {
@@ -169,6 +209,7 @@ fun LiveChatSection(
             selectedChannel = selectedChannel,
             activeChatTarget = activeChatTarget,
             connectedPeers = connectedPeers,
+            pendingCount = pendingCount,
             onResetToChannel = { onSelectChatTarget(ChatTarget.ChannelBroadcast) },
             onOpenPeersSheet = onOpenPeersSheet
         )
@@ -212,8 +253,10 @@ fun LiveChatSection(
                             displayTargetName = resolvedTargetName,
                             isPlaying = playingMessageId == msg.messageId,
                             playbackProgress = if (playingMessageId == msg.messageId) playbackProgress else 0f,
+                            nowMs = nowMs,
                             onPlayClick = { onTogglePlayVoice(msg) },
                             onOpenMeetingPinClick = { onOpenMeetingPinInMap(msg) },
+                            onZoomImageClick = { path -> zoomedImagePath = path },
                             onSenderClick = {
                                 if (!msg.isFromMe && msg.senderId.isNotBlank()) {
                                     onSelectChatTarget(
@@ -230,7 +273,7 @@ fun LiveChatSection(
             }
         }
 
-        // Bottom Live Text Input Bar (pinned cleanly above soft keyboard via .imePadding())
+        // Bottom Live Text + Lightweight Photo Input Bar (pinned cleanly above soft keyboard via .imePadding())
         Surface(
             color = PitchSurface,
             tonalElevation = 4.dp,
@@ -241,10 +284,30 @@ fun LiveChatSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Camera / Gallery Lightweight Photo Button (48.dp touch target)
+                Surface(
+                    shape = CircleShape,
+                    color = PitchSurfaceElevated,
+                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.5f)),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    IconButton(
+                        onClick = { showPhotoChooserDialog = true },
+                        modifier = Modifier.testTag("chat_attach_photo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddAPhoto,
+                            contentDescription = stringResource(R.string.cd_attach_photo),
+                            tint = CyberCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
                 val hintText = when (activeChatTarget) {
                     is ChatTarget.ChannelBroadcast -> stringResource(R.string.text_message_hint, selectedChannel)
                     is ChatTarget.PrivatePeer -> "Privado para ${activeChatTarget.callsign}…"
@@ -321,6 +384,27 @@ fun LiveChatSection(
             }
         }
     }
+
+    if (showPhotoChooserDialog) {
+        PhotoSourceChooserDialog(
+            onDismiss = { showPhotoChooserDialog = false },
+            onTakeCamera = {
+                showPhotoChooserDialog = false
+                onTakeCameraPhoto()
+            },
+            onPickGallery = {
+                showPhotoChooserDialog = false
+                onPickGalleryPhoto()
+            }
+        )
+    }
+
+    zoomedImagePath?.let { path ->
+        FullScreenPhotoDialog(
+            imagePath = path,
+            onDismiss = { zoomedImagePath = null }
+        )
+    }
 }
 
 @Composable
@@ -328,6 +412,7 @@ private fun ChatTargetHeaderRow(
     selectedChannel: Int,
     activeChatTarget: ChatTarget,
     connectedPeers: List<ConnectedPeer>,
+    pendingCount: Int,
     onResetToChannel: () -> Unit,
     onOpenPeersSheet: () -> Unit
 ) {
@@ -342,7 +427,8 @@ private fun ChatTargetHeaderRow(
             is ChatTarget.ChannelBroadcast -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Campaign,
@@ -351,10 +437,27 @@ private fun ChatTargetHeaderRow(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "CHAT EN VIVO • CANAL CH-$selectedChannel",
+                        text = "CHAT EN VIVO • CH-$selectedChannel",
                         style = MaterialTheme.typography.labelMedium,
-                        color = NeonEmerald
+                        color = NeonEmerald,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (pendingCount > 0) {
+                        Surface(
+                            color = TacticalAmberContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, TacticalAmber.copy(alpha = 0.7f))
+                        ) {
+                            Text(
+                                text = "🕒 $pendingCount en cola",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TacticalAmber,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
             is ChatTarget.PrivatePeer -> {
@@ -421,8 +524,10 @@ private fun RadioMessageCard(
     displayTargetName: String?,
     isPlaying: Boolean,
     playbackProgress: Float,
+    nowMs: Long,
     onPlayClick: () -> Unit,
     onOpenMeetingPinClick: () -> Unit,
+    onZoomImageClick: (String) -> Unit,
     onSenderClick: () -> Unit
 ) {
     val alignment = if (message.isFromMe) Alignment.End else Alignment.Start
@@ -587,6 +692,97 @@ private fun RadioMessageCard(
                                         .height(5.dp)
                                         .clip(RoundedCornerShape(3.dp))
                                 )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                val expiresAt = message.audioExpiresAtMs
+                                if (expiresAt != null) {
+                                    val remainingMs = (expiresAt - nowMs).coerceAtLeast(0L)
+                                    val remainingSec = remainingMs / 1000L
+                                    val countdownText = String.format(
+                                        Locale.US,
+                                        "%d:%02d",
+                                        remainingSec / 60L,
+                                        remainingSec % 60L
+                                    )
+                                    val timerColor = if (remainingSec <= 120L) TacticalAmber else CyberCyan
+                                    Text(
+                                        text = stringResource(R.string.voice_expires_in, countdownText),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = timerColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("voice_countdown_${message.messageId}")
+                                    )
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.voice_ephemeral_unheard),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    MessageType.IMAGE -> {
+                        val imagePath = message.imageFilePath
+                        val previewBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imagePath) {
+                            value = if (!imagePath.isNullOrBlank()) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val file = File(imagePath)
+                                        if (file.exists()) {
+                                            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                                        } else {
+                                            null
+                                        }
+                                    }.getOrNull()
+                                }
+                            } else {
+                                null
+                            }
+                        }
+                        val sizeKb = ((message.imageSizeBytes + 512L) / 1024L).coerceAtLeast(1L)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (previewBitmap != null && imagePath != null) {
+                                Image(
+                                    bitmap = previewBitmap!!,
+                                    contentDescription = stringResource(R.string.cd_chat_photo_preview),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp, max = 210.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onZoomImageClick(imagePath) }
+                                        .testTag("chat_photo_preview_${message.messageId}")
+                                )
+                            } else {
+                                Surface(
+                                    color = PitchBlack,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(100.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "📷 Cargando foto…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMuted
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.photo_bubble_label, sizeKb),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyberCyan
+                            )
+                            if (message.text.isNotBlank()) {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary
+                                )
                             }
                         }
                     }
@@ -702,7 +898,7 @@ private fun RadioMessageCard(
                     }
                 }
 
-                // Delivery confirmation checkmarks (✓ / ✓✓) for outgoing messages
+                // Delivery confirmation (🕒 Pendiente / ✓ Enviado / ✓✓ Entregado) for outgoing messages
                 if (message.isFromMe) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
@@ -710,20 +906,201 @@ private fun RadioMessageCard(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val isDelivered = message.deliveryStatus == DeliveryStatus.DELIVERED
-                        Text(
-                            text = if (isDelivered) "Recibido" else "Enviado",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isDelivered) CyberCyan else TextMuted
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = if (isDelivered) Icons.Rounded.DoneAll else Icons.Rounded.Done,
-                            contentDescription = if (isDelivered) "Confirmación recibido" else "Enviado",
-                            tint = if (isDelivered) CyberCyan else TextMuted,
-                            modifier = Modifier.size(15.dp)
-                        )
+                        when (message.deliveryStatus) {
+                            DeliveryStatus.PENDING -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = stringResource(R.string.delivery_status_pending),
+                                    tint = TacticalAmber,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.delivery_status_pending),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TacticalAmber,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("delivery_status_pending_${message.messageId}")
+                                )
+                            }
+                            DeliveryStatus.DELIVERED -> {
+                                Text(
+                                    text = stringResource(R.string.delivery_status_delivered),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyberCyan,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.DoneAll,
+                                    contentDescription = stringResource(R.string.delivery_status_delivered),
+                                    tint = CyberCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            DeliveryStatus.SENDING, DeliveryStatus.SENT -> {
+                                Text(
+                                    text = stringResource(R.string.delivery_status_sent),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Done,
+                                    contentDescription = stringResource(R.string.delivery_status_sent),
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoSourceChooserDialog(
+    onDismiss: () -> Unit,
+    onTakeCamera: () -> Unit,
+    onPickGallery: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PitchSurface,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = stringResource(R.string.photo_picker_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.photo_picker_dialog_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Button(
+                    onClick = onTakeCamera,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonEmerald,
+                        contentColor = PitchBlack
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("photo_source_camera_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoCamera,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.photo_picker_camera_action),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(
+                    onClick = onPickGallery,
+                    border = BorderStroke(1.dp, CyberCyan),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("photo_source_gallery_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = null,
+                        tint = CyberCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.photo_picker_gallery_action),
+                        color = CyberCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.cancel_action),
+                    color = TextSecondary
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun FullScreenPhotoDialog(
+    imagePath: String,
+    onDismiss: () -> Unit
+) {
+    val fullBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imagePath) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(imagePath)
+                if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
+            }.getOrNull()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PitchBlack.copy(alpha = 0.94f))
+                .clickable(onClick = onDismiss)
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (fullBitmap != null) {
+                Image(
+                    bitmap = fullBitmap!!,
+                    contentDescription = stringResource(R.string.cd_chat_photo_preview),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = PitchSurfaceElevated,
+                border = BorderStroke(1.dp, PitchSurfaceBorder),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 24.dp, end = 8.dp)
+                    .size(48.dp)
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_zoomed_photo_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.cd_close_photo_zoom),
+                        tint = TextPrimary
+                    )
                 }
             }
         }

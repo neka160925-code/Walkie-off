@@ -1,11 +1,13 @@
 package com.example.service
 
 import android.content.Context
+import android.net.Uri
 import com.example.R
 import com.example.audio.RadioAudioEngine
 import com.example.data.LocalHistoryStore
 import com.example.data.UserPreferencesRepository
 import com.example.location.TacticalSensorLocationEngine
+import com.example.media.LightPhotoCompressor
 import com.example.model.AppTab
 import com.example.model.ChatTarget
 import com.example.model.ConnectedPeer
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -66,11 +69,15 @@ class RadioRuntimeController private constructor(private val appContext: Context
     private var userExplicitlyStopped = false
     private var pendingInstallAfterPermission = false
     private var hardwareMonitorJob: Job? = null
+    private var voiceExpirationPurgeJob: Job? = null
+    private var pendingFlushRetryJob: Job? = null
 
     init {
         RadioNotificationHelper.ensureChannels(appContext)
         refreshPermissionsState()
         observeDataAndEngines()
+        startVoiceExpirationPurgeLoop()
+        startPendingQueueRetryLoop()
     }
 
     private fun observeDataAndEngines() {
@@ -95,6 +102,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 )
             }
             isInitialized = true
+            purgeExpiredVoiceMessages()
             if (!userExplicitlyStopped && PermissionHelper.hasCoreRadioPermissions(appContext)) {
                 MeshRadioService.start(appContext)
             }
@@ -197,6 +205,9 @@ class RadioRuntimeController private constructor(private val appContext: Context
                         )
                     )
                 }
+                if (peers.isNotEmpty()) {
+                    flushPendingMessages(peers)
+                }
             }
         }
 
@@ -244,6 +255,9 @@ class RadioRuntimeController private constructor(private val appContext: Context
         scope.launch {
             meshManager.isTurboWifiDirectConnected.collect { connected ->
                 _uiState.update { it.copy(turboWifiDirectConnected = connected) }
+                if (connected) {
+                    flushPendingMessages(_uiState.value.connectedPeers)
+                }
             }
         }
 
@@ -321,6 +335,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
         if (foreground) {
             sensorLocationEngine.startCompassSensor()
             refreshPermissionsState()
+            purgeExpiredVoiceMessages()
             startForegroundHardwareMonitor()
         } else {
             // Immediately release PTT microphone if Activity loses foreground (e.g., incoming call screen)
@@ -496,6 +511,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
         if (locOk) {
             sensorLocationEngine.startGpsSatelliteUpdates()
         }
+        purgeExpiredVoiceMessages()
 
         val currentLocalIp = meshManager.refreshLocalIpAddress()
 
@@ -1109,6 +1125,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
         }
 
         val (targetId, targetName) = extractTarget(state.activeChatTarget)
+        val now = System.currentTimeMillis()
         val message = RadioMessage(
             messageId = messageId,
             senderId = state.localNodeId,
@@ -1120,7 +1137,8 @@ class RadioRuntimeController private constructor(private val appContext: Context
             text = "",
             audioFilePath = result.file.absolutePath,
             durationMs = result.durationMs,
-            timestamp = System.currentTimeMillis(),
+            audioExpiresAtMs = now + VOICE_EXPIRATION_MS,
+            timestamp = now,
             hopCount = 0,
             isFromMe = true,
             deliveryStatus = DeliveryStatus.SENT
@@ -1164,6 +1182,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
 
         val state = _uiState.value
         val (targetId, targetName) = extractTarget(state.activeChatTarget)
+        val canSendNow = hasActiveLinkForTarget(targetId, state.connectedPeers)
         val message = RadioMessage(
             messageId = UUID.randomUUID().toString(),
             senderId = state.localNodeId,
@@ -1176,21 +1195,95 @@ class RadioRuntimeController private constructor(private val appContext: Context
             timestamp = System.currentTimeMillis(),
             hopCount = 0,
             isFromMe = true,
-            deliveryStatus = DeliveryStatus.SENT
+            deliveryStatus = if (canSendNow) DeliveryStatus.SENT else DeliveryStatus.PENDING
         )
 
         appendAndPersistMessage(message)
-        meshManager.sendTextMessage(message)
+        if (canSendNow) {
+            meshManager.sendTextMessage(message)
+        } else {
+            showTransientNotice(appContext.getString(R.string.message_queued_pending_notice))
+        }
+    }
+
+    fun sendPhotoFromUri(sourceUri: Uri, tempCaptureFile: File? = null) {
+        scope.launch {
+            val messageId = UUID.randomUUID().toString()
+            val compressed = try {
+                withContext(Dispatchers.IO) {
+                    LightPhotoCompressor.compressUriToFile(
+                        context = appContext,
+                        sourceUri = sourceUri,
+                        outputDir = historyStore.chatImagesDir,
+                        messageId = messageId
+                    )
+                }
+            } finally {
+                if (tempCaptureFile != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { tempCaptureFile.delete() }
+                    }
+                }
+            }
+
+            if (compressed == null) {
+                showTransientNotice(appContext.getString(R.string.photo_compress_failed_notice))
+                return@launch
+            }
+
+            val state = _uiState.value
+            val (targetId, targetName) = extractTarget(state.activeChatTarget)
+            val canSendNow = hasActiveLinkForTarget(targetId, state.connectedPeers)
+            val sizeKb = ((compressed.sizeBytes + 512L) / 1024L).coerceAtLeast(1L)
+            val message = RadioMessage(
+                messageId = messageId,
+                senderId = state.localNodeId,
+                senderName = state.callsign,
+                channel = state.selectedChannel,
+                targetId = targetId,
+                targetName = targetName,
+                type = MessageType.IMAGE,
+                text = "",
+                imageFilePath = compressed.file.absolutePath,
+                imageSizeBytes = compressed.sizeBytes,
+                timestamp = System.currentTimeMillis(),
+                hopCount = 0,
+                isFromMe = true,
+                deliveryStatus = if (canSendNow) DeliveryStatus.SENT else DeliveryStatus.PENDING
+            )
+
+            appendAndPersistMessage(message)
+            if (canSendNow) {
+                meshManager.sendImageFile(message, compressed.file)
+                showTransientNotice(appContext.getString(R.string.photo_sent_notice, sizeKb))
+            } else {
+                showTransientNotice(appContext.getString(R.string.photo_queued_pending_notice, sizeKb))
+            }
+        }
     }
 
     fun togglePlayVoiceMessage(message: RadioMessage) {
         val path = message.audioFilePath ?: return
+        val expiresAt = message.audioExpiresAtMs
+        if (expiresAt != null && expiresAt <= System.currentTimeMillis()) {
+            purgeExpiredVoiceMessages()
+            return
+        }
+        if (!File(path).exists()) {
+            purgeExpiredVoiceMessages()
+            return
+        }
         if (_uiState.value.isTransmitting) return
         if (audioEngine.isExternalCallOrVoipActive()) {
             showTransientNotice(appContext.getString(R.string.error_audio_busy_in_call))
             return
         }
-        audioEngine.playVoiceClip(message.messageId, path, isAutoPlay = false)
+        audioEngine.playVoiceClip(
+            messageId = message.messageId,
+            filePath = path,
+            isAutoPlay = false,
+            onCompleted = { startVoiceExpirationTimerIfNeeded(message.messageId) }
+        )
     }
 
     fun dismissNotice() {
@@ -1253,10 +1346,16 @@ class RadioRuntimeController private constructor(private val appContext: Context
                     audioEngine.playVoiceClip(
                         messageId = message.messageId,
                         filePath = message.audioFilePath,
-                        isAutoPlay = true
+                        isAutoPlay = true,
+                        onCompleted = { startVoiceExpirationTimerIfNeeded(message.messageId) }
                     ) {
                         _uiState.update { it.copy(activeReceiverName = null) }
                     }
+                }
+            }
+            MessageType.IMAGE -> {
+                if (isUiForeground) {
+                    audioEngine.playRxChirp()
                 }
             }
             MessageType.ALERT -> {
@@ -1277,6 +1376,152 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 if (isUiForeground) {
                     audioEngine.playRxChirp()
                 }
+            }
+        }
+    }
+
+    private fun hasActiveLinkForTarget(targetId: String?, peers: List<ConnectedPeer>): Boolean {
+        if (targetId.isNullOrBlank()) {
+            return peers.isNotEmpty() || _uiState.value.turboWifiDirectConnected
+        }
+        return peers.any { it.nodeId == targetId }
+    }
+
+    private fun flushPendingMessages(currentPeers: List<ConnectedPeer>) {
+        val state = _uiState.value
+        val activeChannel = state.selectedChannel
+        val toSend = state.messages.filter { msg ->
+            msg.isFromMe &&
+                msg.deliveryStatus == DeliveryStatus.PENDING &&
+                msg.channel == activeChannel &&
+                hasActiveLinkForTarget(msg.targetId, currentPeers)
+        }
+        if (toSend.isEmpty()) return
+
+        val flushedIds = mutableSetOf<String>()
+        toSend.forEach { msg ->
+            val sentOk = when (msg.type) {
+                MessageType.TEXT -> meshManager.sendTextMessage(msg)
+                MessageType.IMAGE -> {
+                    val file = msg.imageFilePath?.let { File(it) }
+                    if (file != null && file.exists()) {
+                        meshManager.sendImageFile(msg, file)
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+            if (sentOk) {
+                flushedIds.add(msg.messageId)
+            }
+        }
+
+        if (flushedIds.isEmpty()) return
+
+        var updatedList: List<RadioMessage>? = null
+        _uiState.update { current ->
+            val next = current.messages.map { msg ->
+                if (msg.messageId in flushedIds && msg.deliveryStatus == DeliveryStatus.PENDING) {
+                    msg.copy(deliveryStatus = DeliveryStatus.SENT)
+                } else {
+                    msg
+                }
+            }
+            updatedList = next
+            current.copy(messages = next)
+        }
+        updatedList?.let { list ->
+            scope.launch { historyStore.saveMessages(list) }
+        }
+        showTransientNotice(appContext.getString(R.string.pending_messages_flushed_notice, flushedIds.size))
+    }
+
+    private fun startPendingQueueRetryLoop() {
+        pendingFlushRetryJob?.cancel()
+        pendingFlushRetryJob = scope.launch {
+            while (isActive) {
+                delay(PENDING_FLUSH_INTERVAL_MS)
+                val state = _uiState.value
+                val hasPending = state.messages.any {
+                    it.isFromMe && it.deliveryStatus == DeliveryStatus.PENDING && it.channel == state.selectedChannel
+                }
+                if (hasPending && (state.connectedPeers.isNotEmpty() || state.turboWifiDirectConnected)) {
+                    flushPendingMessages(state.connectedPeers)
+                }
+            }
+        }
+    }
+
+    private fun startVoiceExpirationTimerIfNeeded(messageId: String) {
+        val now = System.currentTimeMillis()
+        var updatedList: List<RadioMessage>? = null
+        _uiState.update { state ->
+            var changed = false
+            val next = state.messages.map { msg ->
+                if (msg.messageId == messageId && msg.type == MessageType.VOICE && msg.audioExpiresAtMs == null) {
+                    changed = true
+                    msg.copy(audioExpiresAtMs = now + VOICE_EXPIRATION_MS)
+                } else {
+                    msg
+                }
+            }
+            if (changed) {
+                updatedList = next
+                state.copy(messages = next)
+            } else {
+                state
+            }
+        }
+        updatedList?.let { list ->
+            scope.launch { historyStore.saveMessages(list) }
+        }
+    }
+
+    private fun startVoiceExpirationPurgeLoop() {
+        voiceExpirationPurgeJob?.cancel()
+        voiceExpirationPurgeJob = scope.launch {
+            while (isActive) {
+                delay(VOICE_PURGE_INTERVAL_MS)
+                purgeExpiredVoiceMessages()
+            }
+        }
+    }
+
+    private fun purgeExpiredVoiceMessages() {
+        val now = System.currentTimeMillis()
+        val currentMessages = _uiState.value.messages
+        val expiredVoice = currentMessages.filter { msg ->
+            msg.type == MessageType.VOICE && (
+                (msg.audioExpiresAtMs != null && msg.audioExpiresAtMs <= now) ||
+                    (msg.audioFilePath != null && !File(msg.audioFilePath).exists())
+                )
+        }
+        if (expiredVoice.isEmpty()) return
+
+        val expiredIds = expiredVoice.map { it.messageId }.toSet()
+        val filesToDelete = expiredVoice.mapNotNull { it.audioFilePath }
+
+        if (_uiState.value.playingMessageId in expiredIds) {
+            audioEngine.stopPlayback()
+        }
+
+        var updatedList: List<RadioMessage>? = null
+        _uiState.update { state ->
+            val filtered = state.messages.filterNot { it.messageId in expiredIds }
+            updatedList = filtered
+            state.copy(messages = filtered)
+        }
+
+        scope.launch(Dispatchers.IO) {
+            filesToDelete.forEach { path ->
+                runCatching {
+                    val file = File(path)
+                    if (file.exists()) file.delete()
+                }
+            }
+            updatedList?.let { list ->
+                historyStore.saveMessages(list)
             }
         }
     }
@@ -1351,6 +1596,10 @@ class RadioRuntimeController private constructor(private val appContext: Context
     }
 
     companion object {
+        private const val VOICE_EXPIRATION_MS = 600_000L // 10 minutes exact
+        private const val VOICE_PURGE_INTERVAL_MS = 15_000L // Check every 15 seconds
+        private const val PENDING_FLUSH_INTERVAL_MS = 6_000L
+
         @Volatile
         private var instance: RadioRuntimeController? = null
 

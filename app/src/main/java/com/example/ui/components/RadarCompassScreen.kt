@@ -651,16 +651,17 @@ private fun RadarPeerSelectorStrip(
                     SignalBarsMini(bars = peer.signalBars)
                     Column {
                         Text(
-                            text = peer.callsign,
+                            text = "${peer.signalQuality.emoji} ${peer.callsign}",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isSelected) NeonEmerald else TextPrimary
                         )
+                        val locHint = when {
+                            peer.zoneLabel.isNotBlank() -> " · ${peer.zoneLabel}"
+                            peer.hasValidGpsFix -> " · GPS"
+                            else -> ""
+                        }
                         Text(
-                            text = when {
-                                peer.zoneLabel.isNotBlank() -> peer.zoneLabel
-                                peer.hasValidGpsFix -> "GPS satelital"
-                                else -> "Interior"
-                            },
+                            text = "${peer.signalQuality.label} · ${peer.linkEngine.label}$locHint",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isSelected) NeonEmerald.copy(alpha = 0.85f) else TextMuted,
                             maxLines = 1,
@@ -811,7 +812,7 @@ private fun GpsDirectionalCompassDial(
         ) {
             SignalBarsMini(bars = targetPeer.signalBars)
             Text(
-                text = "${targetPeer.rttMs} ms",
+                text = "${targetPeer.signalQuality.emoji} ${targetPeer.signalQuality.label} • ${targetPeer.linkEngine.label} • ${targetPeer.rttMs} ms",
                 style = MaterialTheme.typography.labelMedium,
                 color = TextSecondary
             )

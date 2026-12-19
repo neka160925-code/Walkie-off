@@ -45,13 +45,28 @@ enum class MessageType {
     VOICE,
     TEXT,
     ALERT,
-    MEETING_PIN
+    MEETING_PIN,
+    IMAGE
 }
 
 enum class DeliveryStatus {
+    PENDING,
     SENDING,
     SENT,
     DELIVERED
+}
+
+enum class PeerLinkEngine(val label: String) {
+    WIFI_LAN("Wi-Fi LAN"),
+    WIFI_DIRECT("Wi-Fi Direct"),
+    WIFI_AWARE("Wi-Fi Aware"),
+    MESH_BT("Mesh BT")
+}
+
+enum class SignalQualityLevel(val emoji: String, val label: String) {
+    STRONG("🟢", "Fuerte"),
+    MEDIUM("🟡", "Media"),
+    WEAK("🔴", "Débil")
 }
 
 enum class QuickAlertType(val label: String, val wireKey: String) {
@@ -115,6 +130,7 @@ data class ConnectedPeer(
     val signalBars: Int, // 1..4
     val rttMs: Long = 0L,
     val isHighBandwidth: Boolean = false,
+    val linkEngine: PeerLinkEngine = PeerLinkEngine.MESH_BT,
     val lastSeenMs: Long = System.currentTimeMillis(),
     val zoneLabel: String = "",
     val latitude: Double? = null,
@@ -125,6 +141,13 @@ data class ConnectedPeer(
     val hasValidGpsFix: Boolean
         get() = latitude != null && longitude != null &&
             (System.currentTimeMillis() - gpsTimestampMs) <= 60_000L
+
+    val signalQuality: SignalQualityLevel
+        get() = when {
+            signalBars >= 3 -> SignalQualityLevel.STRONG
+            signalBars == 2 -> SignalQualityLevel.MEDIUM
+            else -> SignalQualityLevel.WEAK
+        }
 
     val proximityBand: ProximityBand
         get() = when {
@@ -146,6 +169,9 @@ data class RadioMessage(
     val alertType: QuickAlertType? = null,
     val audioFilePath: String? = null,
     val durationMs: Long = 0L,
+    val audioExpiresAtMs: Long? = null,
+    val imageFilePath: String? = null,
+    val imageSizeBytes: Long = 0L,
     val pinLatitude: Double? = null,
     val pinLongitude: Double? = null,
     val pinZoneLabel: String? = null,

@@ -57,6 +57,7 @@ class WifiDirectTransportManager(
     private val presenceJsonProvider: () -> JSONObject,
     private val onJsonPacketReceived: (transportId: String, json: JSONObject) -> Unit,
     private val onVoicePacketReceived: (transportId: String, metaJson: JSONObject, audioFile: File) -> Unit,
+    private val onImagePacketReceived: (transportId: String, metaJson: JSONObject, imageFile: File) -> Unit = { _, _, _ -> },
     private val onStatusNotice: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
@@ -228,6 +229,20 @@ class WifiDirectTransportManager(
             snapshot.forEach { channel ->
                 if ("direct_${channel.key}" == excludeTransportId) return@forEach
                 val ok = writeVoice(channel, metaJson, audioFile)
+                if (!ok) {
+                    closeChannel(channel.key, expectedSocket = channel.socket)
+                }
+            }
+        }
+    }
+
+    fun sendImageToAll(metaJson: JSONObject, imageFile: File, excludeTransportId: String? = null) {
+        if (!_isEnabled.value || activeChannels.isEmpty() || !imageFile.exists()) return
+        val snapshot = activeChannels.values.toList()
+        scope.launch(Dispatchers.IO) {
+            snapshot.forEach { channel ->
+                if ("direct_${channel.key}" == excludeTransportId) return@forEach
+                val ok = writeImage(channel, metaJson, imageFile)
                 if (!ok) {
                     closeChannel(channel.key, expectedSocket = channel.socket)
                 }
@@ -477,6 +492,12 @@ class WifiDirectTransportManager(
                             sendVoiceToAll(packet.metaJson, packet.audioFile, excludeTransportId = transportId)
                         }
                     }
+                    is DecodedSocketPacket.ImageTransfer -> {
+                        onImagePacketReceived(transportId, packet.metaJson, packet.imageFile)
+                        if (isOwnerServer && activeChannels.size > 1) {
+                            sendImageToAll(packet.metaJson, packet.imageFile, excludeTransportId = transportId)
+                        }
+                    }
                 }
             }
         } catch (e: Throwable) {
@@ -529,6 +550,16 @@ class WifiDirectTransportManager(
         return runCatching {
             synchronized(channel.writeLock) {
                 PacketFrameCodec.writeVoiceFrame(channel.output, metaJson, audioFile)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun writeImage(channel: DirectSocketChannel, metaJson: JSONObject, imageFile: File): Boolean {
+        if (channel.socket.isClosed || !channel.socket.isConnected) return false
+        return runCatching {
+            synchronized(channel.writeLock) {
+                PacketFrameCodec.writeImageFrame(channel.output, metaJson, imageFile)
             }
             true
         }.getOrDefault(false)

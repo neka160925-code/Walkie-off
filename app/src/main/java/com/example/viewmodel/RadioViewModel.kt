@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import com.example.model.AppTab
 import com.example.model.ChatTarget
@@ -12,6 +13,7 @@ import com.example.model.RadioUiState
 import com.example.model.SharedMapPin
 import com.example.service.RadioRuntimeController
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -96,6 +98,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun sendQuickAlert(alertType: QuickAlertType) = controller.sendQuickAlert(alertType)
 
     fun sendTextMessage(rawText: String) = controller.sendTextMessage(rawText)
+
+    fun sendPhotoFromUri(sourceUri: Uri, tempCaptureFile: File? = null) =
+        controller.sendPhotoFromUri(sourceUri, tempCaptureFile)
 
     fun togglePlayVoiceMessage(message: RadioMessage) = controller.togglePlayVoiceMessage(message)
 

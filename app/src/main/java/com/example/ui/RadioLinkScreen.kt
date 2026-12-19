@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -59,9 +60,11 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.media.LightPhotoCompressor
 import com.example.model.AppTab
 import com.example.model.ChatTarget
 import com.example.permissions.PermissionHelper
+import java.io.File
 import com.example.ui.components.ChannelSelectorStrip
 import com.example.ui.components.ConnectedPeersBottomSheet
 import com.example.ui.components.EditCallsignDialog
@@ -106,6 +109,44 @@ fun RadioLinkScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshPermissionsState()
+    }
+
+    // Zero-permission Android Photo Picker (Google Play Policy compliant)
+    val pickGalleryPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            viewModel.sendPhotoFromUri(selectedUri)
+        }
+    }
+
+    var pendingCameraCapture by remember { mutableStateOf<Pair<File, Uri>?>(null) }
+    val takeCameraPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { captured ->
+        val capture = pendingCameraCapture
+        pendingCameraCapture = null
+        if (captured && capture != null) {
+            viewModel.sendPhotoFromUri(capture.second, tempCaptureFile = capture.first)
+        } else {
+            runCatching { capture?.first?.delete() }
+        }
+    }
+
+    val launchGalleryPhotoPicker: () -> Unit = {
+        runCatching {
+            pickGalleryPhotoLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }
+    }
+
+    val launchCameraPhotoCapture: () -> Unit = {
+        runCatching {
+            val capture = LightPhotoCompressor.createTempCameraCaptureUri(context)
+            pendingCameraCapture = capture
+            takeCameraPhotoLauncher.launch(capture.second)
+        }
     }
 
     val launchOneTapPermissions: () -> Unit = {
@@ -399,6 +440,8 @@ fun RadioLinkScreen(
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
                                 onOpenMeetingPinInMap = viewModel::guideToMeetingPinFromMessage,
+                                onPickGalleryPhoto = launchGalleryPhotoPicker,
+                                onTakeCameraPhoto = launchCameraPhotoCapture,
                                 localCallsign = uiState.callsign,
                                 modifier = Modifier
                                     .weight(0.54f)
@@ -503,6 +546,8 @@ fun RadioLinkScreen(
                                 onSendTextMessage = viewModel::sendTextMessage,
                                 onTogglePlayVoice = viewModel::togglePlayVoiceMessage,
                                 onOpenMeetingPinInMap = viewModel::guideToMeetingPinFromMessage,
+                                onPickGalleryPhoto = launchGalleryPhotoPicker,
+                                onTakeCameraPhoto = launchCameraPhotoCapture,
                                 localCallsign = uiState.callsign,
                                 onInputFocusChanged = { focused ->
                                     isChatInputFocused = focused

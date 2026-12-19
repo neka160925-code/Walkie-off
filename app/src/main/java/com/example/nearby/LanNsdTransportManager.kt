@@ -69,6 +69,7 @@ class LanNsdTransportManager(
     private val presenceJsonProvider: () -> JSONObject,
     private val onJsonPacketReceived: (transportId: String, json: JSONObject) -> Unit,
     private val onVoicePacketReceived: (transportId: String, metaJson: JSONObject, audioFile: File) -> Unit,
+    private val onImagePacketReceived: (transportId: String, metaJson: JSONObject, imageFile: File) -> Unit = { _, _, _ -> },
     private val onPeerDiscovered: () -> Unit = {}
 ) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
@@ -537,6 +538,11 @@ class LanNsdTransportManager(
                             val transportId = if (senderId.isNotBlank()) "lan_$senderId" else currentPeer.serviceKey
                             onVoicePacketReceived(transportId, packet.metaJson, packet.audioFile)
                         }
+                        is DecodedSocketPacket.ImageTransfer -> {
+                            val senderId = packet.metaJson.optString("senderId")
+                            val transportId = if (senderId.isNotBlank()) "lan_$senderId" else currentPeer.serviceKey
+                            onImagePacketReceived(transportId, packet.metaJson, packet.imageFile)
+                        }
                     }
                 }
             } catch (e: Throwable) {
@@ -570,6 +576,20 @@ class LanNsdTransportManager(
         return runCatching {
             synchronized(channel.writeLock) {
                 PacketFrameCodec.writeVoiceFrame(channel.output, metaJson, audioFile)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun writeImageOnPersistentChannel(
+        channel: PersistentSocketChannel,
+        metaJson: JSONObject,
+        imageFile: File
+    ): Boolean {
+        if (channel.socket.isClosed || !channel.socket.isConnected) return false
+        return runCatching {
+            synchronized(channel.writeLock) {
+                PacketFrameCodec.writeImageFrame(channel.output, metaJson, imageFile)
             }
             true
         }.getOrDefault(false)
@@ -860,6 +880,37 @@ class LanNsdTransportManager(
         }
     }
 
+    fun sendImageToAll(metaJson: JSONObject, imageFile: File, excludeTransportId: String? = null) {
+        if ((discoveredPeers.isEmpty() && activeChannels.isEmpty()) || !imageFile.exists()) return
+        val uniqueTargets = discoveredPeers.values
+            .distinctBy { it.host.hostAddress }
+
+        scope.launch(Dispatchers.IO) {
+            uniqueTargets.forEach { peer ->
+                if (peer.serviceKey == excludeTransportId) return@forEach
+                val ip = peer.host.hostAddress ?: return@forEach
+                val channel = activeChannels[ip]
+                if (channel != null && writeImageOnPersistentChannel(channel, metaJson, imageFile)) {
+                    return@forEach
+                }
+                if (channel != null) {
+                    closePersistentChannel(ip, expectedSocket = channel.socket)
+                }
+                val reconnected = openAndHandshakePersistentSocket(
+                    hostIp = ip,
+                    port = peer.port,
+                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = MANUAL_READ_TIMEOUT_MS,
+                    pinAsManual = peer.isManualPinned
+                )
+                val freshChannel = activeChannels[ip]
+                if (reconnected != null && freshChannel != null) {
+                    writeImageOnPersistentChannel(freshChannel, metaJson, imageFile)
+                }
+            }
+        }
+    }
+
     private fun startServerSocket(): Int {
         val ss = runCatching {
             ServerSocket().apply {
@@ -958,6 +1009,12 @@ class LanNsdTransportManager(
                     val senderId = firstPacket.metaJson.optString("senderId")
                     val transportId = if (senderId.isNotBlank()) "lan_$senderId" else "lan_$remoteIp"
                     onVoicePacketReceived(transportId, firstPacket.metaJson, firstPacket.audioFile)
+                    runCatching { socket.close() }
+                }
+                is DecodedSocketPacket.ImageTransfer -> {
+                    val senderId = firstPacket.metaJson.optString("senderId")
+                    val transportId = if (senderId.isNotBlank()) "lan_$senderId" else "lan_$remoteIp"
+                    onImagePacketReceived(transportId, firstPacket.metaJson, firstPacket.imageFile)
                     runCatching { socket.close() }
                 }
             }

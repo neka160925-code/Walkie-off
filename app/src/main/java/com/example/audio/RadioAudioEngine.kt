@@ -422,6 +422,7 @@ class RadioAudioEngine(
         messageId: String,
         filePath: String,
         isAutoPlay: Boolean = false,
+        onCompleted: () -> Unit = {},
         onFinished: () -> Unit = {}
     ) {
         val file = File(filePath)
@@ -471,6 +472,7 @@ class RadioAudioEngine(
                 setVolume(volumeLevel, volumeLevel)
                 setOnCompletionListener {
                     stopPlayback()
+                    onCompleted()
                     onFinished()
                 }
                 setOnErrorListener { _, _, _ ->

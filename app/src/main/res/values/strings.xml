@@ -220,4 +220,24 @@
     <string name="turbo_wifi_direct_enabled_notice">📡 Turbo Alcance (Wi-Fi Direct 150m) activado</string>
     <string name="turbo_wifi_direct_disabled_notice">Turbo Alcance apagado (antena Wi-Fi liberada)</string>
     <string name="turbo_wifi_direct_perms_notice">Concede permisos de Wi-Fi cercano y Ubicación para activar Turbo Alcance.</string>
+
+    <!-- Cola Offline (Store & Forward), Fotos Ligeras y Audios Temporales -->
+    <string name="delivery_status_pending">🕒 Pendiente</string>
+    <string name="delivery_status_sent">✓ Enviado</string>
+    <string name="delivery_status_delivered">✓✓ Entregado</string>
+    <string name="message_queued_pending_notice">🕒 Sin enlace activo: guardado en cola y se enviará al reconectar.</string>
+    <string name="photo_sent_notice">📷 Foto ligera enviada (%1$d KB)</string>
+    <string name="photo_queued_pending_notice">🕒 Foto en cola (%1$d KB): se enviará al reconectar.</string>
+    <string name="photo_compress_failed_notice">No se pudo procesar la foto seleccionada.</string>
+    <string name="pending_messages_flushed_notice">📤 Enviando %1$d mensaje(s) pendiente(s) tras reconectar…</string>
+    <string name="cd_attach_photo">Adjuntar o tomar foto ligera</string>
+    <string name="photo_picker_dialog_title">📷 Enviar Foto Ligera Offline</string>
+    <string name="photo_picker_dialog_subtitle">Se comprime automáticamente a ≤ 720px (&lt; 60 KB) para enviarse sin Internet.</string>
+    <string name="photo_picker_camera_action">📷 Tomar foto con cámara</string>
+    <string name="photo_picker_gallery_action">🖼️ Elegir de galería</string>
+    <string name="photo_bubble_label">📷 Foto ligera • %1$d KB</string>
+    <string name="cd_chat_photo_preview">Vista previa de foto</string>
+    <string name="cd_close_photo_zoom">Cerrar foto ampliada</string>
+    <string name="voice_expires_in">⏳ Expira en %1$s</string>
+    <string name="voice_ephemeral_unheard">⏳ Audio temporal · se borra 10 min tras escuchar</string>
 </resources>

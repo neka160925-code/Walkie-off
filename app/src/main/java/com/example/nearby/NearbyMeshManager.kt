@@ -7,6 +7,7 @@ import com.example.model.ConnectedPeer
 import com.example.model.DeliveryStatus
 import com.example.model.GeoFix
 import com.example.model.MessageType
+import com.example.model.PeerLinkEngine
 import com.example.model.QuickAlertType
 import com.example.model.RadioMessage
 import com.example.model.SharedMapPin
@@ -75,10 +76,27 @@ private data class VoiceMetaPacket(
     val fromEndpointId: String
 )
 
+private data class ImageMetaPacket(
+    val filePayloadId: Long,
+    val messageId: String,
+    val senderId: String,
+    val senderName: String,
+    val channel: Int,
+    val targetId: String?,
+    val targetName: String?,
+    val caption: String,
+    val sizeBytes: Long,
+    val timestamp: Long,
+    val hops: Int,
+    val ttl: Int,
+    val fromEndpointId: String
+)
+
 class NearbyMeshManager(
     private val context: Context,
     private val voiceClipsDir: File
 ) {
+    private val chatImagesDir: File = File(voiceClipsDir.parentFile ?: voiceClipsDir, "chat_images")
     private val connectionsClient: ConnectionsClient = Nearby.getConnectionsClient(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -98,6 +116,9 @@ class NearbyMeshManager(
         onVoicePacketReceived = { transportId, metaJson, audioFile ->
             scope.launch { handleDirectSocketVoicePacket(transportId, metaJson, audioFile) }
         },
+        onImagePacketReceived = { transportId, metaJson, imageFile ->
+            scope.launch { handleDirectSocketImagePacket(transportId, metaJson, imageFile) }
+        },
         onPeerDiscovered = {
             if (_isRadioActive.value) {
                 broadcastPresencePacket(emptyList())
@@ -113,6 +134,9 @@ class NearbyMeshManager(
         },
         onVoicePacketReceived = { transportId, metaJson, audioFile ->
             scope.launch { handleDirectSocketVoicePacket(transportId, metaJson, audioFile) }
+        },
+        onImagePacketReceived = { transportId, metaJson, imageFile ->
+            scope.launch { handleDirectSocketImagePacket(transportId, metaJson, imageFile) }
         }
     )
 
@@ -125,6 +149,9 @@ class NearbyMeshManager(
         },
         onVoicePacketReceived = { transportId, metaJson, audioFile ->
             scope.launch { handleDirectSocketVoicePacket(transportId, metaJson, audioFile) }
+        },
+        onImagePacketReceived = { transportId, metaJson, imageFile ->
+            scope.launch { handleDirectSocketImagePacket(transportId, metaJson, imageFile) }
         },
         onStatusNotice = { notice ->
             scope.launch { _events.emit(MeshEvent.Error(notice)) }
@@ -181,8 +208,9 @@ class NearbyMeshManager(
     private val seenMessageIds = Collections.synchronizedSet(LinkedHashSet<String>())
     private val seenAckKeys = Collections.synchronizedSet(LinkedHashSet<String>())
 
-    // Voice file payload pairing
+    // Voice & image file payload pairing
     private val pendingVoiceMeta = ConcurrentHashMap<Long, VoiceMetaPacket>()
+    private val pendingImageMeta = ConcurrentHashMap<Long, ImageMetaPacket>()
     private val incomingFilePayloads = ConcurrentHashMap<Long, Pair<String, Payload>>()
     private val completedFilePayloadIds = ConcurrentHashMap<Long, Boolean>()
 
@@ -371,10 +399,21 @@ class NearbyMeshManager(
         discoveredEndpoints.clear()
         connectingEndpoints.clear()
         pendingVoiceMeta.clear()
+        pendingImageMeta.clear()
         incomingFilePayloads.clear()
         completedFilePayloadIds.clear()
         _peers.value = emptyList()
         _isRadioActive.value = false
+    }
+
+    fun hasActiveLinkForTarget(targetId: String?): Boolean {
+        val currentPeers = _peers.value
+        if (currentPeers.isEmpty()) return false
+        return if (targetId.isNullOrBlank()) {
+            true
+        } else {
+            currentPeers.any { it.nodeId == targetId }
+        }
     }
 
     /**
@@ -523,6 +562,93 @@ class NearbyMeshManager(
         }
     }
 
+    fun sendImageFile(message: RadioMessage, imageFile: File): Boolean {
+        markMessageSeen(message.messageId)
+        if (!imageFile.exists()) return false
+        val targets = nearbyEndpointsOnly()
+
+        val socketMeta = JSONObject().apply {
+            put("packetType", PACKET_IMAGE_META)
+            put("messageId", message.messageId)
+            put("senderId", message.senderId)
+            put("senderName", message.senderName)
+            put("channel", message.channel)
+            put("targetId", message.targetId.orEmpty())
+            put("targetName", message.targetName.orEmpty())
+            put("caption", message.text)
+            put("sizeBytes", imageFile.length())
+            put("timestamp", message.timestamp)
+            put("hops", 0)
+            put("ttl", DEFAULT_MESH_TTL)
+        }
+        lanNsdTransport.sendImageToAll(socketMeta, imageFile)
+        wifiAwareTransport.sendImageToAll(socketMeta, imageFile)
+        wifiDirectTransport.sendImageToAll(socketMeta, imageFile)
+
+        val nearbySent = if (targets.isNotEmpty()) {
+            sendImageToEndpoints(
+                endpoints = targets,
+                messageId = message.messageId,
+                senderId = message.senderId,
+                senderName = message.senderName,
+                channel = message.channel,
+                targetId = message.targetId,
+                targetName = message.targetName,
+                caption = message.text,
+                sizeBytes = imageFile.length(),
+                timestamp = message.timestamp,
+                hops = 0,
+                ttl = DEFAULT_MESH_TTL,
+                imageFile = imageFile
+            )
+        } else {
+            false
+        }
+        return nearbySent || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
+    }
+
+    private fun sendImageToEndpoints(
+        endpoints: List<String>,
+        messageId: String,
+        senderId: String,
+        senderName: String,
+        channel: Int,
+        targetId: String?,
+        targetName: String?,
+        caption: String,
+        sizeBytes: Long,
+        timestamp: Long,
+        hops: Int,
+        ttl: Int,
+        imageFile: File
+    ): Boolean {
+        if (endpoints.isEmpty() || !imageFile.exists()) return false
+        return runCatching {
+            val filePayload = Payload.fromFile(imageFile)
+            val metaJson = JSONObject().apply {
+                put("packetType", PACKET_IMAGE_META)
+                put("filePayloadId", filePayload.id)
+                put("messageId", messageId)
+                put("senderId", senderId)
+                put("senderName", senderName)
+                put("channel", channel)
+                put("targetId", targetId.orEmpty())
+                put("targetName", targetName.orEmpty())
+                put("caption", caption)
+                put("sizeBytes", sizeBytes)
+                put("timestamp", timestamp)
+                put("hops", hops)
+                put("ttl", ttl)
+            }
+            sendBytesToEndpoints(endpoints, metaJson)
+            connectionsClient.sendPayload(endpoints, filePayload)
+            true
+        }.getOrElse { e ->
+            Log.e(TAG, "Error enviando imagen ligera: ${e.message}")
+            false
+        }
+    }
+
     private val endpointDiscoveryCallback = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
             if (connectedMap.containsKey(endpointId)) return
@@ -632,6 +758,7 @@ class NearbyMeshManager(
                     signalBars = 3,
                     rttMs = 35L,
                     isHighBandwidth = false,
+                    linkEngine = PeerLinkEngine.MESH_BT,
                     lastSeenMs = System.currentTimeMillis()
                 )
                 connectedMap[endpointId] = peer
@@ -704,12 +831,14 @@ class NearbyMeshManager(
                 completedFilePayloadIds[update.payloadId] = true
                 scope.launch {
                     tryAssembleVoiceMessage(update.payloadId)
+                    tryAssembleImageMessage(update.payloadId)
                 }
             } else if (update.status == PayloadTransferUpdate.Status.FAILURE ||
                 update.status == PayloadTransferUpdate.Status.CANCELED
             ) {
                 incomingFilePayloads.remove(update.payloadId)
                 pendingVoiceMeta.remove(update.payloadId)
+                pendingImageMeta.remove(update.payloadId)
                 completedFilePayloadIds.remove(update.payloadId)
             }
         }
@@ -732,6 +861,7 @@ class NearbyMeshManager(
                 val accuracy = if (hasFix && obj.has("accuracy")) obj.optDouble("accuracy").toFloat() else null
                 val gpsTime = if (hasFix) obj.optLong("gpsTime", System.currentTimeMillis()) else 0L
 
+                val resolvedEngine = resolveLinkEngine(fromEndpointId)
                 val existing = connectedMap[fromEndpointId]
                 if (existing != null) {
                     val resolvedCallsign = if (rawPeerName.isNotBlank() && !isGenericFallbackAlias(peerName)) {
@@ -739,10 +869,13 @@ class NearbyMeshManager(
                     } else {
                         existing.callsign
                     }
+                    val refreshedBars = if (isDirectSocketTransportId(fromEndpointId)) 4 else existing.signalBars
                     connectedMap[fromEndpointId] = existing.copy(
                         nodeId = peerNodeId.ifBlank { existing.nodeId },
                         callsign = resolvedCallsign,
                         channel = peerChannel,
+                        signalBars = refreshedBars,
+                        linkEngine = resolvedEngine,
                         zoneLabel = if (obj.has("zoneLabel")) peerZone else existing.zoneLabel,
                         latitude = if (hasFix) lat else null,
                         longitude = if (hasFix) lon else null,
@@ -752,7 +885,7 @@ class NearbyMeshManager(
                     )
                     publishPeers()
                 } else if (peerNodeId.isNotBlank() && peerNodeId != localNodeId && peerChannel == activeChannel) {
-                    // Register peer discovered over Wi-Fi LAN (NSD/UDP) or Wi-Fi Aware (NAN)
+                    // Register peer discovered over Wi-Fi LAN (NSD/UDP/TCP), Wi-Fi Direct, or Wi-Fi Aware
                     connectedMap[fromEndpointId] = ConnectedPeer(
                         endpointId = fromEndpointId,
                         nodeId = peerNodeId,
@@ -761,6 +894,7 @@ class NearbyMeshManager(
                         signalBars = 4,
                         rttMs = 18L,
                         isHighBandwidth = true,
+                        linkEngine = resolvedEngine,
                         lastSeenMs = System.currentTimeMillis(),
                         zoneLabel = peerZone,
                         latitude = if (hasFix) lat else null,
@@ -833,6 +967,29 @@ class NearbyMeshManager(
                 if (meta.filePayloadId != -1L && meta.messageId.isNotBlank()) {
                     pendingVoiceMeta[meta.filePayloadId] = meta
                     tryAssembleVoiceMessage(meta.filePayloadId)
+                }
+            }
+
+            PACKET_IMAGE_META -> {
+                val senderId = obj.optString("senderId")
+                val meta = ImageMetaPacket(
+                    filePayloadId = obj.optLong("filePayloadId", -1L),
+                    messageId = obj.optString("messageId"),
+                    senderId = senderId,
+                    senderName = resolveSenderAlias(senderId, obj.optString("senderName", "")),
+                    channel = obj.optInt("channel", activeChannel),
+                    targetId = obj.optString("targetId").takeIf { it.isNotBlank() },
+                    targetName = obj.optString("targetName").takeIf { it.isNotBlank() },
+                    caption = obj.optString("caption", ""),
+                    sizeBytes = obj.optLong("sizeBytes", 0L),
+                    timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                    hops = obj.optInt("hops", 0),
+                    ttl = obj.optInt("ttl", DEFAULT_MESH_TTL),
+                    fromEndpointId = fromEndpointId
+                )
+                if (meta.filePayloadId != -1L && meta.messageId.isNotBlank()) {
+                    pendingImageMeta[meta.filePayloadId] = meta
+                    tryAssembleImageMessage(meta.filePayloadId)
                 }
             }
 
@@ -1191,6 +1348,16 @@ class NearbyMeshManager(
     private fun copyPayloadToVoiceFile(payload: Payload, messageId: String): File? {
         if (!voiceClipsDir.exists()) voiceClipsDir.mkdirs()
         val destFile = File(voiceClipsDir, "rx_${messageId.take(12)}.m4a")
+        return copyPayloadToFile(payload, destFile)
+    }
+
+    private fun copyPayloadToImageFile(payload: Payload, messageId: String): File? {
+        if (!chatImagesDir.exists()) chatImagesDir.mkdirs()
+        val destFile = File(chatImagesDir, "rx_img_${messageId.take(12)}.jpg")
+        return copyPayloadToFile(payload, destFile)
+    }
+
+    private fun copyPayloadToFile(payload: Payload, destFile: File): File? {
         return runCatching {
             val payloadFile = payload.asFile() ?: return null
             val pfd = payloadFile.asParcelFileDescriptor()
@@ -1210,8 +1377,180 @@ class NearbyMeshManager(
             }
             if (destFile.length() > 0L) destFile else null
         }.onFailure { e ->
-            Log.e(TAG, "Error copiando audio recibido: ${e.message}")
+            Log.e(TAG, "Error copiando archivo recibido: ${e.message}")
         }.getOrNull()
+    }
+
+    private suspend fun tryAssembleImageMessage(filePayloadId: Long) {
+        val meta = pendingImageMeta[filePayloadId] ?: return
+        if (completedFilePayloadIds[filePayloadId] != true) return
+        val fileEntry = incomingFilePayloads.remove(filePayloadId) ?: return
+        pendingImageMeta.remove(filePayloadId)
+        completedFilePayloadIds.remove(filePayloadId)
+
+        if (!markMessageSeen(meta.messageId)) return
+        if (meta.channel != activeChannel) return
+
+        val savedFile = copyPayloadToImageFile(fileEntry.second, meta.messageId) ?: return
+
+        val otherNearby = nearbyEndpointsOnly().filter { it != meta.fromEndpointId }
+        if (meta.ttl > 0) {
+            val relayMeta = JSONObject().apply {
+                put("packetType", PACKET_IMAGE_META)
+                put("messageId", meta.messageId)
+                put("senderId", meta.senderId)
+                put("senderName", meta.senderName)
+                put("channel", meta.channel)
+                put("targetId", meta.targetId.orEmpty())
+                put("targetName", meta.targetName.orEmpty())
+                put("caption", meta.caption)
+                put("sizeBytes", savedFile.length())
+                put("timestamp", meta.timestamp)
+                put("hops", meta.hops + 1)
+                put("ttl", meta.ttl - 1)
+            }
+            lanNsdTransport.sendImageToAll(relayMeta, savedFile, excludeTransportId = meta.fromEndpointId)
+            wifiAwareTransport.sendImageToAll(relayMeta, savedFile, excludeTransportId = meta.fromEndpointId)
+            wifiDirectTransport.sendImageToAll(relayMeta, savedFile, excludeTransportId = meta.fromEndpointId)
+
+            if (otherNearby.isNotEmpty()) {
+                val relayed = sendImageToEndpoints(
+                    endpoints = otherNearby,
+                    messageId = meta.messageId,
+                    senderId = meta.senderId,
+                    senderName = meta.senderName,
+                    channel = meta.channel,
+                    targetId = meta.targetId,
+                    targetName = meta.targetName,
+                    caption = meta.caption,
+                    sizeBytes = savedFile.length(),
+                    timestamp = meta.timestamp,
+                    hops = meta.hops + 1,
+                    ttl = meta.ttl - 1,
+                    imageFile = savedFile
+                )
+                if (relayed) {
+                    _events.emit(MeshEvent.MessageRelayed(meta.messageId, meta.hops + 1))
+                }
+            }
+        }
+
+        deliverLocalImageMessage(
+            messageId = meta.messageId,
+            senderId = meta.senderId,
+            senderName = meta.senderName,
+            channel = meta.channel,
+            targetId = meta.targetId,
+            targetName = meta.targetName,
+            caption = meta.caption,
+            timestamp = meta.timestamp,
+            hops = meta.hops,
+            fromEndpointId = meta.fromEndpointId,
+            savedFile = savedFile
+        )
+    }
+
+    private suspend fun handleDirectSocketImagePacket(
+        fromTransportId: String,
+        metaJson: JSONObject,
+        savedFile: File
+    ) {
+        val messageId = metaJson.optString("messageId")
+        val channel = metaJson.optInt("channel", activeChannel)
+        if (messageId.isBlank() || channel != activeChannel) return
+        if (!markMessageSeen(messageId)) return
+
+        val senderId = metaJson.optString("senderId")
+        val senderName = resolveSenderAlias(senderId, metaJson.optString("senderName", ""))
+        val targetId = metaJson.optString("targetId").takeIf { it.isNotBlank() }
+        val targetName = metaJson.optString("targetName").takeIf { it.isNotBlank() }
+        val caption = metaJson.optString("caption", "")
+        val timestamp = metaJson.optLong("timestamp", System.currentTimeMillis())
+        val hops = metaJson.optInt("hops", 0)
+        val ttl = metaJson.optInt("ttl", 0)
+
+        if (ttl > 0) {
+            val relayMeta = JSONObject(metaJson.toString()).apply {
+                put("hops", hops + 1)
+                put("ttl", ttl - 1)
+            }
+            val nearbyTargets = nearbyEndpointsOnly()
+            if (nearbyTargets.isNotEmpty()) {
+                sendImageToEndpoints(
+                    endpoints = nearbyTargets,
+                    messageId = messageId,
+                    senderId = senderId,
+                    senderName = senderName,
+                    channel = channel,
+                    targetId = targetId,
+                    targetName = targetName,
+                    caption = caption,
+                    sizeBytes = savedFile.length(),
+                    timestamp = timestamp,
+                    hops = hops + 1,
+                    ttl = ttl - 1,
+                    imageFile = savedFile
+                )
+            }
+            lanNsdTransport.sendImageToAll(relayMeta, savedFile, excludeTransportId = fromTransportId)
+            wifiAwareTransport.sendImageToAll(relayMeta, savedFile, excludeTransportId = fromTransportId)
+            wifiDirectTransport.sendImageToAll(relayMeta, savedFile, excludeTransportId = fromTransportId)
+        }
+
+        deliverLocalImageMessage(
+            messageId = messageId,
+            senderId = senderId,
+            senderName = senderName,
+            channel = channel,
+            targetId = targetId,
+            targetName = targetName,
+            caption = caption,
+            timestamp = timestamp,
+            hops = hops,
+            fromEndpointId = fromTransportId,
+            savedFile = savedFile
+        )
+    }
+
+    private suspend fun deliverLocalImageMessage(
+        messageId: String,
+        senderId: String,
+        senderName: String,
+        channel: Int,
+        targetId: String?,
+        targetName: String?,
+        caption: String,
+        timestamp: Long,
+        hops: Int,
+        fromEndpointId: String,
+        savedFile: File
+    ) {
+        val isForMe = targetId == null || targetId == localNodeId
+        if (!isForMe || senderId == localNodeId) return
+
+        val imageMsg = RadioMessage(
+            messageId = messageId,
+            senderId = senderId,
+            senderName = senderName,
+            channel = channel,
+            targetId = targetId,
+            targetName = targetName,
+            type = MessageType.IMAGE,
+            text = caption,
+            imageFilePath = savedFile.absolutePath,
+            imageSizeBytes = savedFile.length(),
+            timestamp = timestamp,
+            hopCount = hops,
+            isFromMe = false,
+            deliveryStatus = DeliveryStatus.DELIVERED
+        )
+
+        _events.emit(MeshEvent.IncomingMessage(imageMsg, shouldAutoPlay = false))
+        sendDeliveryAck(
+            messageId = messageId,
+            originalSenderId = senderId,
+            preferredEndpoint = fromEndpointId
+        )
     }
 
     private fun sendDeliveryAck(
@@ -1285,8 +1624,50 @@ class NearbyMeshManager(
                     sendBytesToEndpoints(nearbyEndpoints, ping)
                 }
                 broadcastPresencePacket(nearbyEndpoints)
+                refreshDirectSocketPeerHealth()
             }
         }
+    }
+
+    private fun refreshDirectSocketPeerHealth() {
+        val now = System.currentTimeMillis()
+        var changed = false
+        connectedMap.entries.forEach { (key, peer) ->
+            if (!isDirectSocketTransportId(key)) return@forEach
+            val ageMs = now - peer.lastSeenMs
+            if (ageMs > SOCKET_PEER_OFFLINE_MS) {
+                if (connectedMap.remove(key) != null) {
+                    changed = true
+                }
+            } else {
+                val liveBars = when {
+                    ageMs < 14_000L -> 4
+                    ageMs < 26_000L -> 3
+                    else -> 2
+                }
+                if (peer.signalBars != liveBars) {
+                    connectedMap[key] = peer.copy(signalBars = liveBars)
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            publishPeers()
+        }
+    }
+
+    private fun resolveLinkEngine(transportId: String): PeerLinkEngine = when {
+        transportId.startsWith("lan_") -> PeerLinkEngine.WIFI_LAN
+        transportId.startsWith("direct_") -> PeerLinkEngine.WIFI_DIRECT
+        transportId.startsWith("aware_") -> PeerLinkEngine.WIFI_AWARE
+        else -> PeerLinkEngine.MESH_BT
+    }
+
+    private fun enginePriority(engine: PeerLinkEngine): Int = when (engine) {
+        PeerLinkEngine.WIFI_LAN -> 4
+        PeerLinkEngine.WIFI_DIRECT -> 3
+        PeerLinkEngine.WIFI_AWARE -> 2
+        PeerLinkEngine.MESH_BT -> 1
     }
 
     private fun isDirectSocketTransportId(endpointId: String): Boolean =
@@ -1336,18 +1717,22 @@ class NearbyMeshManager(
     }
 
     private fun publishPeers() {
-        // Deduplicate & merge peers discovered across Nearby BT + Wi-Fi LAN + Wi-Fi Aware by nodeId,
-        // always preferring the most recent human-readable alias configured in the peer's DataStore.
+        // Deduplicate & merge peers discovered across Nearby BT + Wi-Fi LAN + Wi-Fi Direct + Wi-Fi Aware by nodeId,
+        // preferring the strongest signal and fastest active transport engine, and keeping the latest DataStore alias.
         val deduped = connectedMap.values
             .groupBy { it.nodeId }
             .values
             .map { group ->
-                val bestSignal = group.maxByOrNull { it.signalBars } ?: group.first()
+                val bestLink = group.maxWithOrNull(
+                    compareBy<ConnectedPeer> { it.signalBars }
+                        .thenBy { enginePriority(it.linkEngine) }
+                        .thenBy { it.lastSeenMs }
+                ) ?: group.first()
                 val bestAlias = group
                     .sortedByDescending { it.lastSeenMs }
                     .firstOrNull { !isGenericFallbackAlias(it.callsign) }
                     ?.callsign
-                    ?: bestSignal.callsign
+                    ?: bestLink.callsign
                 val bestGps = group
                     .filter { it.hasValidGpsFix }
                     .maxByOrNull { it.gpsTimestampMs }
@@ -1355,15 +1740,15 @@ class NearbyMeshManager(
                     .sortedByDescending { it.lastSeenMs }
                     .firstOrNull { it.zoneLabel.isNotBlank() }
                     ?.zoneLabel
-                    ?: bestSignal.zoneLabel
+                    ?: bestLink.zoneLabel
 
-                bestSignal.copy(
-                    callsign = sanitizeReadableAlias(bestAlias, bestSignal.nodeId),
+                bestLink.copy(
+                    callsign = sanitizeReadableAlias(bestAlias, bestLink.nodeId),
                     zoneLabel = bestZone,
-                    latitude = bestGps?.latitude ?: bestSignal.latitude,
-                    longitude = bestGps?.longitude ?: bestSignal.longitude,
-                    gpsAccuracyMeters = bestGps?.gpsAccuracyMeters ?: bestSignal.gpsAccuracyMeters,
-                    gpsTimestampMs = bestGps?.gpsTimestampMs ?: bestSignal.gpsTimestampMs
+                    latitude = bestGps?.latitude ?: bestLink.latitude,
+                    longitude = bestGps?.longitude ?: bestLink.longitude,
+                    gpsAccuracyMeters = bestGps?.gpsAccuracyMeters ?: bestLink.gpsAccuracyMeters,
+                    gpsTimestampMs = bestGps?.gpsTimestampMs ?: bestLink.gpsTimestampMs
                 )
             }
             .sortedByDescending { it.signalBars }
@@ -1436,6 +1821,7 @@ class NearbyMeshManager(
         private const val DEFAULT_MESH_TTL = 4
         private const val MAX_SEEN_CACHE = 500
         private const val HEARTBEAT_INTERVAL_MS = 4500L
+        private const val SOCKET_PEER_OFFLINE_MS = 40_000L
         private const val CONNECTION_RETRY_DELAY_MS = 3_000L
         private const val PASSIVE_FALLBACK_DELAY_MS = 6_000L
         private const val MAX_CONNECT_RETRIES = 3
@@ -1447,6 +1833,7 @@ class NearbyMeshManager(
         private const val PACKET_TEXT = "TEXT"
         private const val PACKET_ALERT = "ALERT"
         private const val PACKET_VOICE_META = "VOICE_META"
+        private const val PACKET_IMAGE_META = "IMAGE_META"
         private const val PACKET_ACK = "ACK"
         private const val PACKET_PING_LOCATE = "PING_LOCATE"
         private const val PACKET_MEETING_PIN = "MEETING_PIN"
