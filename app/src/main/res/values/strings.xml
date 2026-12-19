@@ -192,4 +192,19 @@
     <string name="diag_action_enable_wifi">Activar Wi-Fi</string>
     <string name="diag_action_enable_gps">Activar GPS</string>
     <string name="diag_action_grant_perms">Dar permisos</string>
+
+    <!-- Conexión directa por IP local (Puerto TCP 45455) -->
+    <string name="local_ip_card_label">TU IP LOCAL (PUERTO TCP 45455)</string>
+    <string name="local_ip_unavailable">Sin IP Wi-Fi local</string>
+    <string name="connect_by_ip_button">➕ Conectar por IP</string>
+    <string name="connect_by_ip_dialog_title">Conectar por IP Local</string>
+    <string name="connect_by_ip_dialog_subtitle">Ingresa la IP que aparece en el teléfono de tu compañero en el mismo canal (CH-%1$d).</string>
+    <string name="connect_by_ip_input_hint">Ej. %1$s</string>
+    <string name="connect_by_ip_confirm">Conectar</string>
+    <string name="manual_ip_connecting_notice">Conectando por TCP a %1$s…</string>
+    <string name="manual_ip_connected_notice">✅ Enlazado por IP con %1$s (%2$s)</string>
+    <string name="manual_ip_wrong_channel_notice">⚠️ %1$s está en el canal CH-%2$d. Cambia al mismo canal.</string>
+    <string name="manual_ip_invalid_notice">IP inválida. Usa el formato ej. 192.168.1.74</string>
+    <string name="manual_ip_self_notice">Esa es la IP de este mismo teléfono.</string>
+    <string name="manual_ip_unreachable_notice">No se encontró VoxMesh en %1$s:%2$d. Verifica la red y la IP.</string>
 </resources>

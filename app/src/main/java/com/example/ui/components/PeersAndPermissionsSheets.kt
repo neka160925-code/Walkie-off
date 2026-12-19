@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -28,10 +29,12 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WifiTethering
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,7 +51,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -154,12 +159,16 @@ fun ConnectedPeersBottomSheet(
     selectedChannel: Int,
     peers: List<ConnectedPeer>,
     activeChatTarget: ChatTarget,
+    localIpAddress: String?,
+    isConnectingManualIp: Boolean,
     onDismiss: () -> Unit,
     onSelectChannelBroadcast: () -> Unit,
     onSelectPeerForPrivateChat: (ConnectedPeer) -> Unit,
-    onReconnectClick: () -> Unit
+    onReconnectClick: () -> Unit,
+    onConnectByIp: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showConnectByIpDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -207,6 +216,84 @@ fun ConnectedPeersBottomSheet(
                         color = CyberCyan,
                         style = MaterialTheme.typography.labelMedium
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Local IP Display + Direct Manual TCP 45455 Connection Card
+            Surface(
+                color = PitchBlack,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("local_ip_connection_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Router,
+                            contentDescription = null,
+                            tint = CyberCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.local_ip_card_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = localIpAddress ?: stringResource(R.string.local_ip_unavailable),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (localIpAddress != null) NeonEmerald else TextMuted,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("local_ip_value_text")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Button(
+                        onClick = { showConnectByIpDialog = true },
+                        enabled = !isConnectingManualIp,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CyberCyan,
+                            contentColor = PitchBlack,
+                            disabledContainerColor = PitchSurfaceElevated,
+                            disabledContentColor = TextMuted
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("connect_by_ip_button")
+                    ) {
+                        if (isConnectingManualIp) {
+                            CircularProgressIndicator(
+                                color = CyberCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = stringResource(R.string.connect_by_ip_button),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -392,6 +479,112 @@ fun ConnectedPeersBottomSheet(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+
+    if (showConnectByIpDialog) {
+        ConnectByIpDialog(
+            selectedChannel = selectedChannel,
+            localIpAddress = localIpAddress,
+            onDismiss = { showConnectByIpDialog = false },
+            onConfirm = { targetIp ->
+                showConnectByIpDialog = false
+                onConnectByIp(targetIp)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ConnectByIpDialog(
+    selectedChannel: Int,
+    localIpAddress: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val subnetPrefix = remember(localIpAddress) {
+        val parts = localIpAddress?.split(".")
+        if (parts != null && parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}." else ""
+    }
+    val exampleIp = if (subnetPrefix.isNotEmpty()) "${subnetPrefix}74" else "192.168.1.74"
+    var ipDraft by remember(subnetPrefix) { mutableStateOf(subnetPrefix) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PitchSurface,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = stringResource(R.string.connect_by_ip_dialog_title),
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.connect_by_ip_dialog_subtitle, selectedChannel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = ipDraft,
+                    onValueChange = { input ->
+                        if (input.length <= 21) {
+                            ipDraft = input.filter { it.isDigit() || it == '.' || it == ':' }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.connect_by_ip_input_hint, exampleIp),
+                            color = TextMuted
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyberCyan,
+                        unfocusedBorderColor = PitchSurfaceBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = NeonEmerald,
+                        focusedContainerColor = PitchBlack,
+                        unfocusedContainerColor = PitchBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("manual_ip_input_field")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(ipDraft.trim()) },
+                enabled = ipDraft.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeonEmerald,
+                    contentColor = PitchBlack
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("confirm_connect_by_ip_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.connect_by_ip_confirm),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.height(48.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.cancel_action),
+                    color = TextSecondary
+                )
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

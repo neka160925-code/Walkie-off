@@ -68,6 +68,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reconnectRadio() = controller.reconnectRadio()
 
+    fun refreshLocalIpAddress() = controller.refreshLocalIpAddress()
+
+    fun connectToPeerByIp(rawIp: String) = controller.connectToPeerByIp(rawIp)
+
     fun selectChatTarget(target: ChatTarget) = controller.selectChatTarget(target)
 
     fun selectPeerForPrivateChat(peer: ConnectedPeer) = controller.selectPeerForPrivateChat(peer)

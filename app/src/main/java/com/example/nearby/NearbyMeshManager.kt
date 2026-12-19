@@ -90,6 +90,7 @@ class NearbyMeshManager(
     private val lanNsdTransport = LanNsdTransportManager(
         context = context,
         voiceClipsDir = voiceClipsDir,
+        presenceJsonProvider = { buildPresenceJson() },
         onJsonPacketReceived = { transportId, json ->
             scope.launch { handleBytesPacket(transportId, json.toString()) }
         },
@@ -116,6 +117,12 @@ class NearbyMeshManager(
 
     val isLanNsdActive: StateFlow<Boolean> = lanNsdTransport.isActive
     val isWifiAwareActive: StateFlow<Boolean> = wifiAwareTransport.isActive
+    val localIpAddress: StateFlow<String?> = lanNsdTransport.localIpAddress
+
+    fun refreshLocalIpAddress(): String? = lanNsdTransport.refreshLocalIpAddress()
+
+    suspend fun connectToManualIp(rawInput: String): ManualIpConnectResult =
+        lanNsdTransport.connectToManualIp(rawInput)
 
     private val _events = MutableSharedFlow<MeshEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<MeshEvent> = _events.asSharedFlow()
@@ -152,7 +159,7 @@ class NearbyMeshManager(
         activeChannel = channel
 
         val serviceId = buildServiceId(channel)
-        val endpointName = encodeEndpointName(nodeId, cleanCallsign)
+        val endpointName = encodeEndpointName(alias = cleanCallsign, deviceId = nodeId)
 
         _isRadioActive.value = true
 
@@ -200,7 +207,7 @@ class NearbyMeshManager(
         // Refresh advertising endpoint name without dropping active connections so newly discovered peers get the latest alias
         if (changed && localNodeId.isNotBlank()) {
             val serviceId = buildServiceId(activeChannel)
-            val endpointName = encodeEndpointName(localNodeId, cleanCallsign)
+            val endpointName = encodeEndpointName(alias = cleanCallsign, deviceId = localNodeId)
             val advertisingOptions = AdvertisingOptions.Builder()
                 .setStrategy(Strategy.P2P_CLUSTER)
                 .build()
@@ -272,14 +279,14 @@ class NearbyMeshManager(
         return targets.isNotEmpty() || connectedMap.isNotEmpty()
     }
 
-    private fun broadcastPresencePacket(endpoints: List<String>) {
-        if (localNodeId.isBlank()) return
+    private fun buildPresenceJson(): JSONObject {
         val fix = localGeoFix?.takeIf { it.isFresh() }
-        val json = JSONObject().apply {
+        return JSONObject().apply {
             put("packetType", PACKET_PRESENCE)
             put("senderId", localNodeId)
             put("senderName", localCallsign)
             put("channel", activeChannel)
+            put("tcpPort", lanNsdTransport.getListeningPort())
             put("zoneLabel", localZoneLabel)
             put("hasGpsFix", fix != null)
             if (fix != null) {
@@ -290,6 +297,11 @@ class NearbyMeshManager(
             }
             put("timestamp", System.currentTimeMillis())
         }
+    }
+
+    private fun broadcastPresencePacket(endpoints: List<String>) {
+        if (localNodeId.isBlank()) return
+        val json = buildPresenceJson()
         if (endpoints.isNotEmpty()) {
             sendBytesToEndpoints(endpoints, json)
         }
@@ -469,7 +481,7 @@ class NearbyMeshManager(
             // Only the device with the lexicographically smaller ID initiates immediately,
             // while the peer accepts automatically in onConnectionInitiated().
             val (remoteCompareId, _) = decodeEndpointName(info.endpointName, endpointId)
-            val myCompareId = localNodeId.ifBlank { encodeEndpointName(localNodeId, localCallsign) }
+            val myCompareId = localNodeId.ifBlank { encodeEndpointName(alias = localCallsign, deviceId = localNodeId) }
             val shouldInitiate = myCompareId < remoteCompareId
 
             if (shouldInitiate) {
@@ -506,7 +518,7 @@ class NearbyMeshManager(
         pendingEndpoints[endpointId] = remoteEndpointName
         connectingEndpoints.add(endpointId)
 
-        val localEndpointName = encodeEndpointName(localNodeId, localCallsign)
+        val localEndpointName = encodeEndpointName(alias = localCallsign, deviceId = localNodeId)
         connectionsClient.requestConnection(
             localEndpointName,
             endpointId,
@@ -558,7 +570,7 @@ class NearbyMeshManager(
                 retryJobs.remove(endpointId)?.cancel()
                 val rawName = pendingEndpoints.remove(endpointId)
                     ?: discoveredEndpoints[endpointId]
-                    ?: "RL-PEER|Radio"
+                    ?: "Radio|$endpointId"
                 val (peerNodeId, peerCallsign) = decodeEndpointName(rawName, endpointId)
                 val peer = ConnectedPeer(
                     endpointId = endpointId,
@@ -1286,16 +1298,22 @@ class NearbyMeshManager(
         _peers.value = deduped
     }
 
-    private fun buildServiceId(channel: Int): String = "com.aistudio.radiolink.ch$channel"
+    private fun buildServiceId(channel: Int): String = "${SERVICE_ID_PREFIX}${channel}"
 
-    private fun encodeEndpointName(nodeId: String, callsign: String): String =
-        "${nodeId}|${sanitizeReadableAlias(callsign, nodeId)}"
+    private fun encodeEndpointName(alias: String, deviceId: String): String =
+        "${sanitizeReadableAlias(alias, deviceId)}|${deviceId.trim()}"
 
     private fun decodeEndpointName(raw: String, fallbackId: String): Pair<String, String> {
         val parts = raw.split("|", limit = 2)
         return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-            val nodeId = parts[0].trim()
-            nodeId to sanitizeReadableAlias(parts[1], nodeId)
+            val left = parts[0].trim()
+            val right = parts[1].trim()
+            // Primary format: "$alias|$deviceId"; keep compatibility if legacy "$deviceId|$alias" arrives
+            if (left.startsWith("RL-", ignoreCase = true) && !right.startsWith("RL-", ignoreCase = true)) {
+                left to sanitizeReadableAlias(right, left)
+            } else {
+                right to sanitizeReadableAlias(left, right)
+            }
         } else {
             fallbackId to sanitizeReadableAlias(raw, fallbackId)
         }
@@ -1314,8 +1332,14 @@ class NearbyMeshManager(
     }
 
     private fun sanitizeReadableAlias(rawName: String, fallbackNodeId: String): String {
-        val stripped = rawName
-            .substringAfter("|", rawName)
+        val extracted = if (rawName.contains("|")) {
+            val left = rawName.substringBefore("|").trim()
+            val right = rawName.substringAfter("|").trim()
+            if (left.startsWith("RL-", ignoreCase = true) && right.isNotBlank()) right else left
+        } else {
+            rawName
+        }
+        val stripped = extracted
             .replace("|", "")
             .trim()
             .take(22)
@@ -1336,6 +1360,7 @@ class NearbyMeshManager(
 
     companion object {
         private const val TAG = "NearbyMeshManager"
+        private const val SERVICE_ID_PREFIX = "com.neka.walkieoff.CH_"
         private const val DEFAULT_MESH_TTL = 4
         private const val MAX_SEEN_CACHE = 500
         private const val HEARTBEAT_INTERVAL_MS = 4500L

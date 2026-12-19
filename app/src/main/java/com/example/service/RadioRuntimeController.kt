@@ -18,6 +18,8 @@ import com.example.model.RadarSubTab
 import com.example.model.RadioMessage
 import com.example.model.RadioUiState
 import com.example.model.SharedMapPin
+import com.example.nearby.LanNsdTransportManager
+import com.example.nearby.ManualIpConnectResult
 import com.example.nearby.MeshEvent
 import com.example.nearby.NearbyMeshManager
 import com.example.permissions.PermissionHelper
@@ -214,6 +216,12 @@ class RadioRuntimeController private constructor(private val appContext: Context
         scope.launch {
             meshManager.isLanNsdActive.collect { active ->
                 _uiState.update { it.copy(engineLanNsdActive = active) }
+            }
+        }
+
+        scope.launch {
+            meshManager.localIpAddress.collect { ip ->
+                _uiState.update { it.copy(localIpAddress = ip) }
             }
         }
 
@@ -421,6 +429,8 @@ class RadioRuntimeController private constructor(private val appContext: Context
             sensorLocationEngine.startGpsSatelliteUpdates()
         }
 
+        val currentLocalIp = meshManager.refreshLocalIpAddress()
+
         _uiState.update { state ->
             state.copy(
                 allPermissionsGranted = allGranted,
@@ -434,6 +444,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 isWifiEnabled = wifiHardwareOn,
                 isLocationServiceEnabled = gpsHardwareOn,
                 isBatteryOptimizationIgnored = batteryIgnored,
+                localIpAddress = currentLocalIp,
                 connectionStatus = computeConnectionStatus(
                     permissionsGranted = coreReady,
                     isTransmitting = state.isTransmitting,
@@ -449,6 +460,68 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 MeshRadioService.start(appContext)
             } else {
                 ensureMeshEnginesRunning(forceRestart = false)
+            }
+        }
+    }
+
+    fun refreshLocalIpAddress() {
+        val ip = meshManager.refreshLocalIpAddress()
+        _uiState.update { it.copy(localIpAddress = ip) }
+    }
+
+    fun connectToPeerByIp(rawIp: String) {
+        val trimmed = rawIp.trim()
+        if (trimmed.isBlank()) return
+        if (_uiState.value.isConnectingManualIp) return
+
+        // Ensure the radio / TCP 45455 server is running so the remote peer can talk back immediately
+        if (PermissionHelper.hasCoreRadioPermissions(appContext)) {
+            if (!_uiState.value.isServiceRunning) {
+                MeshRadioService.start(appContext)
+            }
+            ensureMeshEnginesRunning(forceRestart = false)
+        }
+
+        _uiState.update { it.copy(isConnectingManualIp = true) }
+        showTransientNotice(appContext.getString(R.string.manual_ip_connecting_notice, trimmed))
+
+        scope.launch {
+            val result = meshManager.connectToManualIp(trimmed)
+            _uiState.update { it.copy(isConnectingManualIp = false) }
+            when (result) {
+                is ManualIpConnectResult.Connected -> {
+                    showTransientNotice(
+                        appContext.getString(
+                            R.string.manual_ip_connected_notice,
+                            result.peerName,
+                            result.ipAddress
+                        )
+                    )
+                }
+                is ManualIpConnectResult.WrongChannel -> {
+                    showTransientNotice(
+                        appContext.getString(
+                            R.string.manual_ip_wrong_channel_notice,
+                            result.peerName,
+                            result.peerChannel
+                        )
+                    )
+                }
+                is ManualIpConnectResult.InvalidIp -> {
+                    showTransientNotice(appContext.getString(R.string.manual_ip_invalid_notice))
+                }
+                ManualIpConnectResult.SelfIp -> {
+                    showTransientNotice(appContext.getString(R.string.manual_ip_self_notice))
+                }
+                is ManualIpConnectResult.Unreachable -> {
+                    showTransientNotice(
+                        appContext.getString(
+                            R.string.manual_ip_unreachable_notice,
+                            result.ipAddress,
+                            result.port
+                        )
+                    )
+                }
             }
         }
     }

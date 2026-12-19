@@ -304,7 +304,10 @@ fun RadioLinkScreen(
                                 isWifiEnabled = uiState.isWifiEnabled,
                                 isLocationServiceEnabled = uiState.isLocationServiceEnabled,
                                 onEditCallsignClick = { showEditCallsignDialog = true },
-                                onPeersClick = { showPeersSheet = true },
+                                onPeersClick = {
+                                    viewModel.refreshLocalIpAddress()
+                                    showPeersSheet = true
+                                },
                                 onPermissionsClick = { showPermissionsSheet = true },
                                 onEnableBluetoothClick = openEnableBluetooth,
                                 onEnableWifiClick = openEnableWifi,
@@ -416,7 +419,10 @@ fun RadioLinkScreen(
                         isWifiEnabled = uiState.isWifiEnabled,
                         isLocationServiceEnabled = uiState.isLocationServiceEnabled,
                         onEditCallsignClick = { showEditCallsignDialog = true },
-                        onPeersClick = { showPeersSheet = true },
+                        onPeersClick = {
+                            viewModel.refreshLocalIpAddress()
+                            showPeersSheet = true
+                        },
                         onPermissionsClick = { showPermissionsSheet = true },
                         onEnableBluetoothClick = openEnableBluetooth,
                         onEnableWifiClick = openEnableWifi,
@@ -572,10 +578,13 @@ fun RadioLinkScreen(
             selectedChannel = uiState.selectedChannel,
             peers = uiState.connectedPeers,
             activeChatTarget = uiState.activeChatTarget,
+            localIpAddress = uiState.localIpAddress,
+            isConnectingManualIp = uiState.isConnectingManualIp,
             onDismiss = { showPeersSheet = false },
             onSelectChannelBroadcast = { viewModel.selectChatTarget(ChatTarget.ChannelBroadcast) },
             onSelectPeerForPrivateChat = viewModel::selectPeerForPrivateChat,
-            onReconnectClick = viewModel::reconnectRadio
+            onReconnectClick = viewModel::reconnectRadio,
+            onConnectByIp = viewModel::connectToPeerByIp
         )
     }
 

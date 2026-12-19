@@ -192,6 +192,8 @@ data class RadioUiState(
     val engineNearbyActive: Boolean = false,
     val engineLanNsdActive: Boolean = false,
     val engineWifiAwareActive: Boolean = false,
+    val localIpAddress: String? = null,
+    val isConnectingManualIp: Boolean = false,
     val isServiceRunning: Boolean = false,
     val autoStartOnBoot: Boolean = true,
     val liveRadioAutoPlay: Boolean = true,

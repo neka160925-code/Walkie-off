@@ -52,6 +52,7 @@ class MeshRadioService : Service() {
 
         explicitStopRequested = false
         acquireMulticastLock()
+        controller.refreshLocalIpAddress()
         startForegroundSafely(controller)
         controller.onServiceStarted()
         observeNotificationUpdates(controller)
