@@ -1335,7 +1335,6 @@ class RadioRuntimeController private constructor(private val appContext: Context
         val liveAutoPlay = _uiState.value.liveRadioAutoPlay
         when (message.type) {
             MessageType.VOICE -> {
-                audioEngine.playRxChirp()
                 if (shouldAutoPlay && liveAutoPlay && !_uiState.value.isTransmitting && message.audioFilePath != null) {
                     _uiState.update {
                         it.copy(
@@ -1351,6 +1350,8 @@ class RadioRuntimeController private constructor(private val appContext: Context
                     ) {
                         _uiState.update { it.copy(activeReceiverName = null) }
                     }
+                } else {
+                    audioEngine.playRxChirp()
                 }
             }
             MessageType.IMAGE -> {

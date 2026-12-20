@@ -2,6 +2,7 @@ package com.example.nearby
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.util.Base64
 import android.util.Log
 import com.example.model.ConnectedPeer
 import com.example.model.DeliveryStatus
@@ -483,43 +484,57 @@ class NearbyMeshManager(
         markMessageSeen(message.messageId)
         if (!audioFile.exists()) return false
         val targets = nearbyEndpointsOnly()
+        val hasAnyPeer = targets.isNotEmpty() || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
 
-        val socketMeta = JSONObject().apply {
-            put("packetType", PACKET_VOICE_META)
-            put("messageId", message.messageId)
-            put("senderId", message.senderId)
-            put("senderName", message.senderName)
-            put("channel", message.channel)
-            put("targetId", message.targetId.orEmpty())
-            put("targetName", message.targetName.orEmpty())
-            put("durationMs", message.durationMs)
-            put("timestamp", message.timestamp)
-            put("hops", 0)
-            put("ttl", DEFAULT_MESH_TTL)
-        }
-        lanNsdTransport.sendVoiceToAll(socketMeta, audioFile)
-        wifiAwareTransport.sendVoiceToAll(socketMeta, audioFile)
-        wifiDirectTransport.sendVoiceToAll(socketMeta, audioFile)
+        scope.launch(Dispatchers.IO) {
+            val audioBytes = runCatching { audioFile.readBytes() }.getOrNull() ?: return@launch
+            if (audioBytes.isEmpty()) return@launch
 
-        val nearbySent = if (targets.isNotEmpty()) {
-            sendVoiceToEndpoints(
-                endpoints = targets,
-                messageId = message.messageId,
-                senderId = message.senderId,
-                senderName = message.senderName,
-                channel = message.channel,
-                targetId = message.targetId,
-                targetName = message.targetName,
-                durationMs = message.durationMs,
-                timestamp = message.timestamp,
-                hops = 0,
-                ttl = DEFAULT_MESH_TTL,
-                audioFile = audioFile
-            )
-        } else {
-            false
+            val baseMeta = JSONObject().apply {
+                put("packetType", PACKET_VOICE_PTT)
+                put("type", PACKET_VOICE_PTT)
+                put("messageId", message.messageId)
+                put("senderId", message.senderId)
+                put("senderName", message.senderName)
+                put("channel", message.channel)
+                put("targetId", message.targetId.orEmpty())
+                put("targetName", message.targetName.orEmpty())
+                put("durationMs", message.durationMs)
+                put("timestamp", message.timestamp)
+                put("hops", 0)
+                put("ttl", DEFAULT_MESH_TTL)
+            }
+            val voicePttJson = PacketFrameCodec.buildInlineVoiceJson(baseMeta, audioBytes)
+
+            // Instant newline-delimited JSON with immediate flush() over all active TCP links
+            lanNsdTransport.sendJsonToAll(voicePttJson)
+            wifiAwareTransport.sendJsonToAll(voicePttJson)
+            wifiDirectTransport.sendJsonToAll(voicePttJson)
+
+            // For Nearby Connections: prefer instant Payload.fromBytes for short PTT clips (< 60 KB & within 32 KB Nearby limit)
+            if (targets.isNotEmpty()) {
+                val jsonBytes = voicePttJson.toString().toByteArray(StandardCharsets.UTF_8)
+                if (audioBytes.size < INLINE_VOICE_MAX_BYTES && jsonBytes.size <= NEARBY_SAFE_BYTES_PAYLOAD_LIMIT) {
+                    sendRawBytesToEndpoints(targets, jsonBytes)
+                } else {
+                    sendVoiceToEndpoints(
+                        endpoints = targets,
+                        messageId = message.messageId,
+                        senderId = message.senderId,
+                        senderName = message.senderName,
+                        channel = message.channel,
+                        targetId = message.targetId,
+                        targetName = message.targetName,
+                        durationMs = message.durationMs,
+                        timestamp = message.timestamp,
+                        hops = 0,
+                        ttl = DEFAULT_MESH_TTL,
+                        audioFile = audioFile
+                    )
+                }
+            }
         }
-        return nearbySent || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
+        return hasAnyPeer
     }
 
     private fun sendVoiceToEndpoints(
@@ -566,45 +581,57 @@ class NearbyMeshManager(
         markMessageSeen(message.messageId)
         if (!imageFile.exists()) return false
         val targets = nearbyEndpointsOnly()
+        val hasAnyPeer = targets.isNotEmpty() || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
 
-        val socketMeta = JSONObject().apply {
-            put("packetType", PACKET_IMAGE_META)
-            put("messageId", message.messageId)
-            put("senderId", message.senderId)
-            put("senderName", message.senderName)
-            put("channel", message.channel)
-            put("targetId", message.targetId.orEmpty())
-            put("targetName", message.targetName.orEmpty())
-            put("caption", message.text)
-            put("sizeBytes", imageFile.length())
-            put("timestamp", message.timestamp)
-            put("hops", 0)
-            put("ttl", DEFAULT_MESH_TTL)
-        }
-        lanNsdTransport.sendImageToAll(socketMeta, imageFile)
-        wifiAwareTransport.sendImageToAll(socketMeta, imageFile)
-        wifiDirectTransport.sendImageToAll(socketMeta, imageFile)
+        scope.launch(Dispatchers.IO) {
+            val imageBytes = runCatching { imageFile.readBytes() }.getOrNull() ?: return@launch
+            if (imageBytes.isEmpty()) return@launch
 
-        val nearbySent = if (targets.isNotEmpty()) {
-            sendImageToEndpoints(
-                endpoints = targets,
-                messageId = message.messageId,
-                senderId = message.senderId,
-                senderName = message.senderName,
-                channel = message.channel,
-                targetId = message.targetId,
-                targetName = message.targetName,
-                caption = message.text,
-                sizeBytes = imageFile.length(),
-                timestamp = message.timestamp,
-                hops = 0,
-                ttl = DEFAULT_MESH_TTL,
-                imageFile = imageFile
-            )
-        } else {
-            false
+            val baseMeta = JSONObject().apply {
+                put("packetType", PACKET_IMAGE_INLINE)
+                put("type", PACKET_IMAGE_INLINE)
+                put("messageId", message.messageId)
+                put("senderId", message.senderId)
+                put("senderName", message.senderName)
+                put("channel", message.channel)
+                put("targetId", message.targetId.orEmpty())
+                put("targetName", message.targetName.orEmpty())
+                put("caption", message.text)
+                put("sizeBytes", imageBytes.size)
+                put("timestamp", message.timestamp)
+                put("hops", 0)
+                put("ttl", DEFAULT_MESH_TTL)
+            }
+            val inlineImageJson = PacketFrameCodec.buildInlineImageJson(baseMeta, imageBytes)
+
+            lanNsdTransport.sendJsonToAll(inlineImageJson)
+            wifiAwareTransport.sendJsonToAll(inlineImageJson)
+            wifiDirectTransport.sendJsonToAll(inlineImageJson)
+
+            if (targets.isNotEmpty()) {
+                val jsonBytes = inlineImageJson.toString().toByteArray(StandardCharsets.UTF_8)
+                if (jsonBytes.size <= NEARBY_SAFE_BYTES_PAYLOAD_LIMIT) {
+                    sendRawBytesToEndpoints(targets, jsonBytes)
+                } else {
+                    sendImageToEndpoints(
+                        endpoints = targets,
+                        messageId = message.messageId,
+                        senderId = message.senderId,
+                        senderName = message.senderName,
+                        channel = message.channel,
+                        targetId = message.targetId,
+                        targetName = message.targetName,
+                        caption = message.text,
+                        sizeBytes = imageBytes.size.toLong(),
+                        timestamp = message.timestamp,
+                        hops = 0,
+                        ttl = DEFAULT_MESH_TTL,
+                        imageFile = imageFile
+                    )
+                }
+            }
         }
-        return nearbySent || connectedMap.isNotEmpty() || wifiDirectTransport.isGroupConnected.value
+        return hasAnyPeer
     }
 
     private fun sendImageToEndpoints(
@@ -846,7 +873,7 @@ class NearbyMeshManager(
 
     private suspend fun handleBytesPacket(fromEndpointId: String, rawJson: String) {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
-        val packetType = obj.optString("packetType")
+        val packetType = obj.optString("packetType").ifBlank { obj.optString("type") }
 
         when (packetType) {
             PACKET_HELLO, PACKET_PRESENCE -> {
@@ -993,6 +1020,14 @@ class NearbyMeshManager(
                 }
             }
 
+            PACKET_VOICE_PTT -> {
+                handleInlineVoicePacket(fromEndpointId, obj)
+            }
+
+            PACKET_IMAGE_INLINE -> {
+                handleInlineImagePacket(fromEndpointId, obj)
+            }
+
             PACKET_ACK -> {
                 handleAckPacket(fromEndpointId, obj)
             }
@@ -1005,6 +1040,168 @@ class NearbyMeshManager(
                 handlePinMapPacket(fromEndpointId, obj)
             }
         }
+    }
+
+    private suspend fun handleInlineVoicePacket(fromEndpointId: String, obj: JSONObject) {
+        val messageId = obj.optString("messageId")
+        val channel = obj.optInt("channel", activeChannel)
+        val audioBase64 = obj.optString("audioBase64")
+        if (messageId.isBlank() || audioBase64.isBlank() || channel != activeChannel) return
+        if (!markMessageSeen(messageId)) return
+
+        val audioBytes = runCatching { Base64.decode(audioBase64, Base64.DEFAULT) }.getOrNull()
+        if (audioBytes == null || audioBytes.isEmpty()) return
+
+        // Write decoded PTT audio bytes directly into cacheDir for instantaneous MediaPlayer playback
+        val tempAudioFile = File(context.cacheDir, "ptt_rx_${messageId.take(12)}.m4a")
+        val written = runCatching {
+            FileOutputStream(tempAudioFile).use { it.write(audioBytes) }
+            tempAudioFile.length() > 0L
+        }.getOrDefault(false)
+        if (!written) return
+
+        val senderId = obj.optString("senderId")
+        val senderName = resolveSenderAlias(senderId, obj.optString("senderName", ""))
+        val targetId = obj.optString("targetId").takeIf { it.isNotBlank() }
+        val targetName = obj.optString("targetName").takeIf { it.isNotBlank() }
+        val durationMs = obj.optLong("durationMs", 0L)
+        val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+        val hops = obj.optInt("hops", 0)
+        val ttl = obj.optInt("ttl", 0)
+
+        // Relay across other transports if TTL allows
+        if (ttl > 0) {
+            val relayObj = JSONObject(obj.toString()).apply {
+                put("hops", hops + 1)
+                put("ttl", ttl - 1)
+            }
+            lanNsdTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiAwareTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiDirectTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+
+            val otherNearby = nearbyEndpointsOnly().filter { it != fromEndpointId }
+            if (otherNearby.isNotEmpty()) {
+                val relayBytes = relayObj.toString().toByteArray(StandardCharsets.UTF_8)
+                val relayed = if (audioBytes.size < INLINE_VOICE_MAX_BYTES &&
+                    relayBytes.size <= NEARBY_SAFE_BYTES_PAYLOAD_LIMIT
+                ) {
+                    sendRawBytesToEndpoints(otherNearby, relayBytes)
+                    true
+                } else {
+                    sendVoiceToEndpoints(
+                        endpoints = otherNearby,
+                        messageId = messageId,
+                        senderId = senderId,
+                        senderName = senderName,
+                        channel = channel,
+                        targetId = targetId,
+                        targetName = targetName,
+                        durationMs = durationMs,
+                        timestamp = timestamp,
+                        hops = hops + 1,
+                        ttl = ttl - 1,
+                        audioFile = tempAudioFile
+                    )
+                }
+                if (relayed) {
+                    _events.emit(MeshEvent.MessageRelayed(messageId, hops + 1))
+                }
+            }
+        }
+
+        deliverLocalVoiceMessage(
+            messageId = messageId,
+            senderId = senderId,
+            senderName = senderName,
+            channel = channel,
+            targetId = targetId,
+            targetName = targetName,
+            durationMs = durationMs,
+            timestamp = timestamp,
+            hops = hops,
+            fromEndpointId = fromEndpointId,
+            savedFile = tempAudioFile
+        )
+    }
+
+    private suspend fun handleInlineImagePacket(fromEndpointId: String, obj: JSONObject) {
+        val messageId = obj.optString("messageId")
+        val channel = obj.optInt("channel", activeChannel)
+        val imageBase64 = obj.optString("imageBase64")
+        if (messageId.isBlank() || imageBase64.isBlank() || channel != activeChannel) return
+        if (!markMessageSeen(messageId)) return
+
+        val imageBytes = runCatching { Base64.decode(imageBase64, Base64.DEFAULT) }.getOrNull()
+        if (imageBytes == null || imageBytes.isEmpty()) return
+
+        if (!chatImagesDir.exists()) chatImagesDir.mkdirs()
+        val destFile = File(chatImagesDir, "rx_img_${messageId.take(12)}.jpg")
+        val written = runCatching {
+            FileOutputStream(destFile).use { it.write(imageBytes) }
+            destFile.length() > 0L
+        }.getOrDefault(false)
+        if (!written) return
+
+        val senderId = obj.optString("senderId")
+        val senderName = resolveSenderAlias(senderId, obj.optString("senderName", ""))
+        val targetId = obj.optString("targetId").takeIf { it.isNotBlank() }
+        val targetName = obj.optString("targetName").takeIf { it.isNotBlank() }
+        val caption = obj.optString("caption", "")
+        val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+        val hops = obj.optInt("hops", 0)
+        val ttl = obj.optInt("ttl", 0)
+
+        if (ttl > 0) {
+            val relayObj = JSONObject(obj.toString()).apply {
+                put("hops", hops + 1)
+                put("ttl", ttl - 1)
+            }
+            lanNsdTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiAwareTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+            wifiDirectTransport.sendJsonToAll(relayObj, excludeTransportId = fromEndpointId)
+
+            val otherNearby = nearbyEndpointsOnly().filter { it != fromEndpointId }
+            if (otherNearby.isNotEmpty()) {
+                val relayBytes = relayObj.toString().toByteArray(StandardCharsets.UTF_8)
+                val relayed = if (relayBytes.size <= NEARBY_SAFE_BYTES_PAYLOAD_LIMIT) {
+                    sendRawBytesToEndpoints(otherNearby, relayBytes)
+                    true
+                } else {
+                    sendImageToEndpoints(
+                        endpoints = otherNearby,
+                        messageId = messageId,
+                        senderId = senderId,
+                        senderName = senderName,
+                        channel = channel,
+                        targetId = targetId,
+                        targetName = targetName,
+                        caption = caption,
+                        sizeBytes = destFile.length(),
+                        timestamp = timestamp,
+                        hops = hops + 1,
+                        ttl = ttl - 1,
+                        imageFile = destFile
+                    )
+                }
+                if (relayed) {
+                    _events.emit(MeshEvent.MessageRelayed(messageId, hops + 1))
+                }
+            }
+        }
+
+        deliverLocalImageMessage(
+            messageId = messageId,
+            senderId = senderId,
+            senderName = senderName,
+            channel = channel,
+            targetId = targetId,
+            targetName = targetName,
+            caption = caption,
+            timestamp = timestamp,
+            hops = hops,
+            fromEndpointId = fromEndpointId,
+            savedFile = destFile
+        )
     }
 
     private suspend fun handlePinMapPacket(fromEndpointId: String, obj: JSONObject) {
@@ -1679,10 +1876,15 @@ class NearbyMeshManager(
     private fun sendBytesToEndpoints(endpoints: List<String>, json: JSONObject) {
         if (endpoints.isEmpty()) return
         val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        sendRawBytesToEndpoints(endpoints, bytes)
+    }
+
+    private fun sendRawBytesToEndpoints(endpoints: List<String>, bytes: ByteArray) {
+        if (endpoints.isEmpty() || bytes.isEmpty()) return
         runCatching {
             connectionsClient.sendPayload(endpoints, Payload.fromBytes(bytes))
         }.onFailure { e ->
-            Log.w(TAG, "Error enviando Payload bytes: ${e.message}")
+            Log.w(TAG, "Error enviando Payload bytes (${bytes.size} B): ${e.message}")
         }
     }
 
@@ -1826,13 +2028,18 @@ class NearbyMeshManager(
         private const val PASSIVE_FALLBACK_DELAY_MS = 6_000L
         private const val MAX_CONNECT_RETRIES = 3
 
+        private const val INLINE_VOICE_MAX_BYTES = 60 * 1024
+        private const val NEARBY_SAFE_BYTES_PAYLOAD_LIMIT = 30_000
+
         private const val PACKET_HELLO = "HELLO"
         private const val PACKET_PRESENCE = "PRESENCE"
         private const val PACKET_PING = "PING"
         private const val PACKET_PONG = "PONG"
         private const val PACKET_TEXT = "TEXT"
         private const val PACKET_ALERT = "ALERT"
+        private const val PACKET_VOICE_PTT = "VOICE_PTT"
         private const val PACKET_VOICE_META = "VOICE_META"
+        private const val PACKET_IMAGE_INLINE = "IMAGE_INLINE"
         private const val PACKET_IMAGE_META = "IMAGE_META"
         private const val PACKET_ACK = "ACK"
         private const val PACKET_PING_LOCATE = "PING_LOCATE"

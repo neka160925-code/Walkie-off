@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.audio.RadioSoundHelper
 import com.example.model.MessageType
 import com.example.model.RadioChannel
 import com.example.model.RadioMessage
@@ -22,7 +23,10 @@ import com.example.permissions.PermissionHelper
 object RadioNotificationHelper {
 
     const val CHANNEL_SERVICE_ID = "radiolink_persistent_service"
-    const val CHANNEL_ALERTS_ID = "radiolink_high_priority_messages"
+    const val CHANNEL_ALERTS_ID = "voxmesh_radio_alerts_v2"
+    private const val LEGACY_CHANNEL_ALERTS_ID = "radiolink_high_priority_messages"
+
+    private val TACTICAL_VIBRATION_PATTERN = longArrayOf(0L, 80L, 60L, 140L)
 
     const val SERVICE_NOTIFICATION_ID = 1001
     private const val BEACON_NOTIFICATION_ID = 1002
@@ -44,21 +48,25 @@ object RadioNotificationHelper {
             setShowBadge(false)
         }
 
-        val alertSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val radioBeepUri = RadioSoundHelper.getOrCreateRogerBeepUri(context)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
+
+        // Remove previous default-sound channel so Android uses the custom Roger Beep channel cleanly
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ALERTS_ID) }
 
         val alertsChannel = NotificationChannel(
             CHANNEL_ALERTS_ID,
             context.getString(R.string.notif_channel_alerts_name),
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Notificaciones emergentes para mensajes de texto, audios PTT y balizas."
+            description = "Notificaciones tácticas con tono Roger Beep para mensajes, fotos, audios PTT y balizas."
             enableVibration(true)
-            vibrationPattern = longArrayOf(0, 220, 110, 220)
-            setSound(alertSound, audioAttrs)
+            vibrationPattern = TACTICAL_VIBRATION_PATTERN
+            setSound(radioBeepUri, audioAttrs)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             setShowBadge(true)
         }
@@ -173,6 +181,9 @@ object RadioNotificationHelper {
             MessageType.TEXT -> message.text
         }
 
+        // Ensure Roger Beep WAV exists in cacheDir and SystemUI still holds READ permission
+        val radioBeepUri = RadioSoundHelper.getOrCreateRogerBeepUri(context)
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -181,7 +192,9 @@ object RadioNotificationHelper {
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(radioBeepUri)
+            .setVibrate(TACTICAL_VIBRATION_PATTERN)
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pendingIntent)
             .build()
@@ -209,6 +222,8 @@ object RadioNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val radioBeepUri = RadioSoundHelper.getOrCreateRogerBeepUri(context)
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.beacon_incoming_title))
@@ -216,7 +231,9 @@ object RadioNotificationHelper {
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(radioBeepUri)
+            .setVibrate(TACTICAL_VIBRATION_PATTERN)
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pendingIntent)
             .build()

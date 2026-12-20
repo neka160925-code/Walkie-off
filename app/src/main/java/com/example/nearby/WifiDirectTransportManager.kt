@@ -27,11 +27,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
+import java.io.PrintWriter
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -41,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 private class DirectSocketChannel(
     val key: String,
     val socket: Socket,
-    val output: DataOutputStream,
+    val writer: PrintWriter,
     val writeLock: Any = Any()
 )
 
@@ -224,29 +221,21 @@ class WifiDirectTransportManager(
 
     fun sendVoiceToAll(metaJson: JSONObject, audioFile: File, excludeTransportId: String? = null) {
         if (!_isEnabled.value || activeChannels.isEmpty() || !audioFile.exists()) return
-        val snapshot = activeChannels.values.toList()
         scope.launch(Dispatchers.IO) {
-            snapshot.forEach { channel ->
-                if ("direct_${channel.key}" == excludeTransportId) return@forEach
-                val ok = writeVoice(channel, metaJson, audioFile)
-                if (!ok) {
-                    closeChannel(channel.key, expectedSocket = channel.socket)
-                }
-            }
+            val audioBytes = runCatching { audioFile.readBytes() }.getOrNull() ?: return@launch
+            if (audioBytes.isEmpty()) return@launch
+            val inlineJson = PacketFrameCodec.buildInlineVoiceJson(metaJson, audioBytes)
+            sendJsonToAll(inlineJson, excludeTransportId)
         }
     }
 
     fun sendImageToAll(metaJson: JSONObject, imageFile: File, excludeTransportId: String? = null) {
         if (!_isEnabled.value || activeChannels.isEmpty() || !imageFile.exists()) return
-        val snapshot = activeChannels.values.toList()
         scope.launch(Dispatchers.IO) {
-            snapshot.forEach { channel ->
-                if ("direct_${channel.key}" == excludeTransportId) return@forEach
-                val ok = writeImage(channel, metaJson, imageFile)
-                if (!ok) {
-                    closeChannel(channel.key, expectedSocket = channel.socket)
-                }
-            }
+            val imageBytes = runCatching { imageFile.readBytes() }.getOrNull() ?: return@launch
+            if (imageBytes.isEmpty()) return@launch
+            val inlineJson = PacketFrameCodec.buildInlineImageJson(metaJson, imageBytes)
+            sendJsonToAll(inlineJson, excludeTransportId)
         }
     }
 
@@ -461,12 +450,12 @@ class WifiDirectTransportManager(
             socket.keepAlive = true
             socket.soTimeout = PERSISTENT_READ_TIMEOUT_MS
 
-            val dis = DataInputStream(BufferedInputStream(socket.getInputStream()))
-            val dos = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+            val reader = PacketFrameCodec.createLineReader(socket.getInputStream())
+            val writer = PacketFrameCodec.createLineWriter(socket.getOutputStream())
             val channel = DirectSocketChannel(
                 key = channelKey,
                 socket = socket,
-                output = dos
+                writer = writer
             )
             installChannel(channel)
 
@@ -474,30 +463,14 @@ class WifiDirectTransportManager(
             writeJson(channel, presenceJsonProvider())
 
             while (_isEnabled.value && !socket.isClosed) {
-                val packet = PacketFrameCodec.readFrame(dis, voiceClipsDir) ?: break
+                val json = PacketFrameCodec.readJsonLine(reader) ?: break
                 val transportId = "direct_$channelKey"
-                when (packet) {
-                    is DecodedSocketPacket.JsonControl -> {
-                        val json = packet.json
-                        if (json.optString("packetType") == PACKET_KEEP_ALIVE) continue
-                        onJsonPacketReceived(transportId, json)
-                        // Group owner relays packets to other Wi-Fi Direct clients in the same group
-                        if (isOwnerServer && activeChannels.size > 1) {
-                            sendJsonToAll(json, excludeTransportId = transportId)
-                        }
-                    }
-                    is DecodedSocketPacket.VoiceTransfer -> {
-                        onVoicePacketReceived(transportId, packet.metaJson, packet.audioFile)
-                        if (isOwnerServer && activeChannels.size > 1) {
-                            sendVoiceToAll(packet.metaJson, packet.audioFile, excludeTransportId = transportId)
-                        }
-                    }
-                    is DecodedSocketPacket.ImageTransfer -> {
-                        onImagePacketReceived(transportId, packet.metaJson, packet.imageFile)
-                        if (isOwnerServer && activeChannels.size > 1) {
-                            sendImageToAll(packet.metaJson, packet.imageFile, excludeTransportId = transportId)
-                        }
-                    }
+                val packetType = json.optString("packetType").ifBlank { json.optString("type") }
+                if (packetType == PACKET_KEEP_ALIVE) continue
+                onJsonPacketReceived(transportId, json)
+                // Group owner relays NDJSON packets to other Wi-Fi Direct clients in the same group
+                if (isOwnerServer && activeChannels.size > 1) {
+                    sendJsonToAll(json, excludeTransportId = transportId)
                 }
             }
         } catch (e: Throwable) {
@@ -539,27 +512,7 @@ class WifiDirectTransportManager(
         if (channel.socket.isClosed || !channel.socket.isConnected) return false
         return runCatching {
             synchronized(channel.writeLock) {
-                PacketFrameCodec.writeJsonFrame(channel.output, json)
-            }
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun writeVoice(channel: DirectSocketChannel, metaJson: JSONObject, audioFile: File): Boolean {
-        if (channel.socket.isClosed || !channel.socket.isConnected) return false
-        return runCatching {
-            synchronized(channel.writeLock) {
-                PacketFrameCodec.writeVoiceFrame(channel.output, metaJson, audioFile)
-            }
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun writeImage(channel: DirectSocketChannel, metaJson: JSONObject, imageFile: File): Boolean {
-        if (channel.socket.isClosed || !channel.socket.isConnected) return false
-        return runCatching {
-            synchronized(channel.writeLock) {
-                PacketFrameCodec.writeImageFrame(channel.output, metaJson, imageFile)
+                PacketFrameCodec.writeJsonLine(channel.writer, json)
             }
             true
         }.getOrDefault(false)

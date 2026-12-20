@@ -320,8 +320,8 @@ class RadioAudioEngine(
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
-                setAudioSamplingRate(44_100)
-                setAudioEncodingBitRate(32_000)
+                setAudioSamplingRate(22_050)
+                setAudioEncodingBitRate(24_000)
                 setOutputFile(outputFile.absolutePath)
                 prepare()
                 start()
@@ -446,8 +446,13 @@ class RadioAudioEngine(
 
         stopPlayback()
 
+        val playbackUsage = if (useSpeakerphone) {
+            AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT
+        } else {
+            AudioAttributes.USAGE_VOICE_COMMUNICATION
+        }
         val focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-        if (!requestAudioFocus(focusGain)) {
+        if (!requestAudioFocus(focusGain, playbackUsage)) {
             Log.w(TAG, "Foco de audio denegado para reproducción PTT")
             onFinished()
             return
@@ -455,16 +460,15 @@ class RadioAudioEngine(
 
         applyAudioRoutingForPlayback()
 
+        if (isAutoPlay) {
+            playRogerBeep()
+        }
+
         runCatching {
-            val usage = if (useSpeakerphone) {
-                AudioAttributes.USAGE_MEDIA
-            } else {
-                AudioAttributes.USAGE_VOICE_COMMUNICATION
-            }
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(usage)
+                        .setUsage(playbackUsage)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -472,6 +476,9 @@ class RadioAudioEngine(
                 setVolume(volumeLevel, volumeLevel)
                 setOnCompletionListener {
                     stopPlayback()
+                    if (isAutoPlay) {
+                        playRogerBeep()
+                    }
                     onCompleted()
                     onFinished()
                 }
@@ -541,17 +548,20 @@ class RadioAudioEngine(
         toneGenerator = null
     }
 
-    private fun requestAudioFocus(focusGain: Int): Boolean {
+    private fun requestAudioFocus(
+        focusGain: Int,
+        usage: Int = AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT
+    ): Boolean {
         return runCatching {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
                 val request = AudioFocusRequest.Builder(focusGain)
                     .setAudioAttributes(attributes)
                     .setAcceptsDelayedFocusGain(false)
-                    .setWillPauseWhenDucked(true)
+                    .setWillPauseWhenDucked(false)
                     .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
                     .build()
                 activeFocusRequest = request

@@ -132,13 +132,14 @@ class WifiAwareTransportManager(
 
     fun sendJsonToAll(json: JSONObject, excludeTransportId: String? = null) {
         if (activeLinks.isEmpty()) return
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             activeLinks.values.forEach { link ->
                 if (link.peerKey == excludeTransportId) return@forEach
                 runCatching {
                     link.network.socketFactory.createSocket(link.address, link.port).use { socket ->
+                        socket.tcpNoDelay = true
                         socket.soTimeout = SOCKET_TIMEOUT_MS
-                        PacketFrameCodec.writeJsonFrame(socket.getOutputStream(), json)
+                        PacketFrameCodec.writeJsonLine(socket.getOutputStream(), json)
                     }
                 }.onFailure { e ->
                     Log.d(TAG, "Envío Wi-Fi Aware JSON falló para ${link.peerKey}: ${e.message}")
@@ -149,35 +150,21 @@ class WifiAwareTransportManager(
 
     fun sendVoiceToAll(metaJson: JSONObject, audioFile: File, excludeTransportId: String? = null) {
         if (activeLinks.isEmpty() || !audioFile.exists()) return
-        scope.launch {
-            activeLinks.values.forEach { link ->
-                if (link.peerKey == excludeTransportId) return@forEach
-                runCatching {
-                    link.network.socketFactory.createSocket(link.address, link.port).use { socket ->
-                        socket.soTimeout = SOCKET_TIMEOUT_MS
-                        PacketFrameCodec.writeVoiceFrame(socket.getOutputStream(), metaJson, audioFile)
-                    }
-                }.onFailure { e ->
-                    Log.d(TAG, "Envío Wi-Fi Aware audio falló para ${link.peerKey}: ${e.message}")
-                }
-            }
+        scope.launch(Dispatchers.IO) {
+            val audioBytes = runCatching { audioFile.readBytes() }.getOrNull() ?: return@launch
+            if (audioBytes.isEmpty()) return@launch
+            val inlineJson = PacketFrameCodec.buildInlineVoiceJson(metaJson, audioBytes)
+            sendJsonToAll(inlineJson, excludeTransportId)
         }
     }
 
     fun sendImageToAll(metaJson: JSONObject, imageFile: File, excludeTransportId: String? = null) {
         if (activeLinks.isEmpty() || !imageFile.exists()) return
-        scope.launch {
-            activeLinks.values.forEach { link ->
-                if (link.peerKey == excludeTransportId) return@forEach
-                runCatching {
-                    link.network.socketFactory.createSocket(link.address, link.port).use { socket ->
-                        socket.soTimeout = SOCKET_TIMEOUT_MS
-                        PacketFrameCodec.writeImageFrame(socket.getOutputStream(), metaJson, imageFile)
-                    }
-                }.onFailure { e ->
-                    Log.d(TAG, "Envío Wi-Fi Aware imagen falló para ${link.peerKey}: ${e.message}")
-                }
-            }
+        scope.launch(Dispatchers.IO) {
+            val imageBytes = runCatching { imageFile.readBytes() }.getOrNull() ?: return@launch
+            if (imageBytes.isEmpty()) return@launch
+            val inlineJson = PacketFrameCodec.buildInlineImageJson(metaJson, imageBytes)
+            sendJsonToAll(inlineJson, excludeTransportId)
         }
     }
 
@@ -393,19 +380,13 @@ class WifiAwareTransportManager(
     private fun handleIncomingSocket(socket: Socket) {
         val transportId = "aware_${socket.inetAddress?.hostAddress ?: socket.hashCode()}"
         runCatching {
+            socket.tcpNoDelay = true
             socket.soTimeout = SOCKET_TIMEOUT_MS
             socket.use { s ->
-                when (val packet = PacketFrameCodec.readFrame(s.getInputStream(), voiceClipsDir)) {
-                    is DecodedSocketPacket.JsonControl -> {
-                        onJsonPacketReceived(transportId, packet.json)
-                    }
-                    is DecodedSocketPacket.VoiceTransfer -> {
-                        onVoicePacketReceived(transportId, packet.metaJson, packet.audioFile)
-                    }
-                    is DecodedSocketPacket.ImageTransfer -> {
-                        onImagePacketReceived(transportId, packet.metaJson, packet.imageFile)
-                    }
-                    null -> Unit
+                val reader = PacketFrameCodec.createLineReader(s.getInputStream())
+                while (!s.isClosed) {
+                    val json = PacketFrameCodec.readJsonLine(reader) ?: break
+                    onJsonPacketReceived(transportId, json)
                 }
             }
         }.onFailure { e ->

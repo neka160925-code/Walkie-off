@@ -1,117 +1,82 @@
 package com.example.nearby
 
+import android.util.Base64
 import org.json.JSONObject
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.File
-import java.io.FileOutputStream
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.io.PrintWriter
 import java.nio.charset.StandardCharsets
-import java.util.UUID
 
-sealed interface DecodedSocketPacket {
-    data class JsonControl(val json: JSONObject) : DecodedSocketPacket
-    data class VoiceTransfer(val metaJson: JSONObject, val audioFile: File) : DecodedSocketPacket
-    data class ImageTransfer(val metaJson: JSONObject, val imageFile: File) : DecodedSocketPacket
-}
-
+/**
+ * Instant Newline-Delimited JSON (NDJSON) codec for local TCP sockets
+ * (Wi-Fi LAN, Wi-Fi Direct, and Wi-Fi Aware).
+ *
+ * Every packet is serialized as a single-line UTF-8 JSON string terminated with '\n'
+ * and flushed immediately on Dispatchers.IO so peers process messages in milliseconds
+ * without waiting for socket closure or binary length framing.
+ */
 object PacketFrameCodec {
 
-    private const val FRAME_JSON: Byte = 1
-    private const val FRAME_VOICE: Byte = 2
-    private const val FRAME_IMAGE: Byte = 3
-    private const val MAX_JSON_BYTES = 256 * 1024
-    private const val MAX_AUDIO_BYTES = 4 * 1024 * 1024
-    private const val MAX_IMAGE_BYTES = 512 * 1024
+    private const val MAX_JSON_LINE_CHARS = 6 * 1024 * 1024
 
-    fun writeJsonFrame(output: OutputStream, json: JSONObject) {
-        val dos = DataOutputStream(BufferedOutputStream(output))
-        writeJsonFrame(dos, json)
+    fun createLineReader(input: InputStream): BufferedReader =
+        BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8))
+
+    fun createLineWriter(output: OutputStream): PrintWriter =
+        PrintWriter(BufferedWriter(OutputStreamWriter(output, StandardCharsets.UTF_8)), false)
+
+    @Throws(IOException::class)
+    fun writeJsonLine(writer: PrintWriter, json: JSONObject) {
+        val compact = json.toString()
+            .replace("\r", "")
+            .replace("\n", "")
+        writer.print(compact)
+        writer.print("\n")
+        writer.flush()
+        if (writer.checkError()) {
+            throw IOException("Error escribiendo paquete NDJSON en socket TCP")
+        }
     }
 
-    fun writeJsonFrame(dos: DataOutputStream, json: JSONObject) {
-        val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
-        dos.writeByte(FRAME_JSON.toInt())
-        dos.writeInt(bytes.size)
-        dos.write(bytes)
-        dos.flush()
+    @Throws(IOException::class)
+    fun writeJsonLine(output: OutputStream, json: JSONObject) {
+        val writer = createLineWriter(output)
+        writeJsonLine(writer, json)
     }
 
-    fun writeVoiceFrame(output: OutputStream, metaJson: JSONObject, audioFile: File) {
-        val dos = DataOutputStream(BufferedOutputStream(output))
-        writeVoiceFrame(dos, metaJson, audioFile)
+    fun readJsonLine(reader: BufferedReader): JSONObject? {
+        while (true) {
+            val line = reader.readLine() ?: return null
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.length > MAX_JSON_LINE_CHARS) continue
+            val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
+            if (parsed != null) return parsed
+        }
     }
 
-    fun writeVoiceFrame(dos: DataOutputStream, metaJson: JSONObject, audioFile: File) {
-        val metaBytes = metaJson.toString().toByteArray(StandardCharsets.UTF_8)
-        val audioBytes = audioFile.readBytes()
-        dos.writeByte(FRAME_VOICE.toInt())
-        dos.writeInt(metaBytes.size)
-        dos.write(metaBytes)
-        dos.writeInt(audioBytes.size)
-        dos.write(audioBytes)
-        dos.flush()
+    fun buildInlineVoiceJson(metaJson: JSONObject, audioBytes: ByteArray): JSONObject {
+        val encoded = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        return JSONObject(metaJson.toString()).apply {
+            put("packetType", "VOICE_PTT")
+            put("type", "VOICE_PTT")
+            put("audioBase64", encoded)
+            put("sizeBytes", audioBytes.size)
+        }
     }
 
-    fun writeImageFrame(output: OutputStream, metaJson: JSONObject, imageFile: File) {
-        val dos = DataOutputStream(BufferedOutputStream(output))
-        writeImageFrame(dos, metaJson, imageFile)
-    }
-
-    fun writeImageFrame(dos: DataOutputStream, metaJson: JSONObject, imageFile: File) {
-        val metaBytes = metaJson.toString().toByteArray(StandardCharsets.UTF_8)
-        val imageBytes = imageFile.readBytes()
-        dos.writeByte(FRAME_IMAGE.toInt())
-        dos.writeInt(metaBytes.size)
-        dos.write(metaBytes)
-        dos.writeInt(imageBytes.size)
-        dos.write(imageBytes)
-        dos.flush()
-    }
-
-    fun readFrame(input: InputStream, voiceClipsDir: File): DecodedSocketPacket? {
-        val dis = DataInputStream(BufferedInputStream(input))
-        return readFrame(dis, voiceClipsDir)
-    }
-
-    fun readFrame(dis: DataInputStream, voiceClipsDir: File): DecodedSocketPacket? {
-        val frameType = dis.readByte()
-        val jsonLen = dis.readInt()
-        if (jsonLen <= 0 || jsonLen > MAX_JSON_BYTES) return null
-
-        val jsonBytes = ByteArray(jsonLen)
-        dis.readFully(jsonBytes)
-        val json = JSONObject(String(jsonBytes, StandardCharsets.UTF_8))
-
-        return when (frameType) {
-            FRAME_JSON -> DecodedSocketPacket.JsonControl(json)
-            FRAME_VOICE -> {
-                val audioLen = dis.readInt()
-                if (audioLen <= 0 || audioLen > MAX_AUDIO_BYTES) return null
-                val audioBytes = ByteArray(audioLen)
-                dis.readFully(audioBytes)
-                if (!voiceClipsDir.exists()) voiceClipsDir.mkdirs()
-                val msgId = json.optString("messageId").ifBlank { UUID.randomUUID().toString() }
-                val dest = File(voiceClipsDir, "rx_wifi_${msgId.take(12)}.m4a")
-                FileOutputStream(dest).use { it.write(audioBytes) }
-                DecodedSocketPacket.VoiceTransfer(json, dest)
-            }
-            FRAME_IMAGE -> {
-                val imageLen = dis.readInt()
-                if (imageLen <= 0 || imageLen > MAX_IMAGE_BYTES) return null
-                val imageBytes = ByteArray(imageLen)
-                dis.readFully(imageBytes)
-                val imagesDir = File(voiceClipsDir.parentFile ?: voiceClipsDir, "chat_images")
-                if (!imagesDir.exists()) imagesDir.mkdirs()
-                val msgId = json.optString("messageId").ifBlank { UUID.randomUUID().toString() }
-                val dest = File(imagesDir, "rx_img_${msgId.take(12)}.jpg")
-                FileOutputStream(dest).use { it.write(imageBytes) }
-                DecodedSocketPacket.ImageTransfer(json, dest)
-            }
-            else -> null
+    fun buildInlineImageJson(metaJson: JSONObject, imageBytes: ByteArray): JSONObject {
+        val encoded = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+        return JSONObject(metaJson.toString()).apply {
+            put("packetType", "IMAGE_INLINE")
+            put("type", "IMAGE_INLINE")
+            put("imageBase64", encoded)
+            put("sizeBytes", imageBytes.size)
         }
     }
 }

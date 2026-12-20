@@ -22,11 +22,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
+import java.io.BufferedReader
 import java.io.File
+import java.io.PrintWriter
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -51,7 +49,7 @@ private class PersistentSocketChannel(
     val host: InetAddress,
     val port: Int,
     val socket: Socket,
-    val output: DataOutputStream,
+    val writer: PrintWriter,
     val writeLock: Any = Any()
 )
 
@@ -391,22 +389,21 @@ class LanNsdTransportManager(
             }
             socket = s
 
-            val dis = DataInputStream(BufferedInputStream(s.getInputStream()))
-            val dos = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+            val reader = PacketFrameCodec.createLineReader(s.getInputStream())
+            val writer = PacketFrameCodec.createLineWriter(s.getOutputStream())
 
             val handshakePayload = JSONObject(presenceJsonProvider().toString()).apply {
                 put("tcpPort", localTcpPort)
                 put("replyRequested", true)
             }
-            PacketFrameCodec.writeJsonFrame(dos, handshakePayload)
+            PacketFrameCodec.writeJsonLine(writer, handshakePayload)
 
-            val response = PacketFrameCodec.readFrame(dis, voiceClipsDir)
-            if (response !is DecodedSocketPacket.JsonControl) {
+            val replyJson = PacketFrameCodec.readJsonLine(reader)
+            if (replyJson == null) {
                 runCatching { s.close() }
                 return null
             }
 
-            val replyJson = response.json
             val peerNodeId = replyJson.optString("senderId")
             val peerChannel = replyJson.optInt("channel", -1)
             val peerPort = replyJson.optInt("tcpPort", port).takeIf { it in 1..65535 } ?: port
@@ -431,13 +428,13 @@ class LanNsdTransportManager(
                 host = remoteAddr,
                 port = peerPort,
                 socket = s,
-                output = dos
+                writer = writer
             )
             installPersistentChannel(channel)
             onJsonPacketReceived(peerEndpoint.serviceKey, replyJson)
 
-            // Launch dedicated continuous reader loop for this persistent TCP socket
-            launchPersistentReaderLoop(channel, dis, peerEndpoint)
+            // Launch dedicated continuous BufferedReader.readLine() loop for instant delivery
+            launchPersistentReaderLoop(channel, reader, peerEndpoint)
             replyJson
         } catch (_: Throwable) {
             runCatching { socket?.close() }
@@ -492,58 +489,43 @@ class LanNsdTransportManager(
 
     private fun launchPersistentReaderLoop(
         channel: PersistentSocketChannel,
-        dis: DataInputStream,
+        reader: BufferedReader,
         initialPeer: LanPeerEndpoint
     ) {
         scope.launch(Dispatchers.IO) {
             var currentPeer = initialPeer
             try {
                 while (isActive && _isActive.value && !channel.socket.isClosed) {
-                    val packet = PacketFrameCodec.readFrame(dis, voiceClipsDir) ?: break
+                    val json = PacketFrameCodec.readJsonLine(reader) ?: break
                     touchPeerLastSeen(channel.peerKey)
-                    when (packet) {
-                        is DecodedSocketPacket.JsonControl -> {
-                            val json = packet.json
-                            val packetType = json.optString("packetType")
-                            if (packetType == PACKET_KEEP_ALIVE) {
-                                // Heartbeat received — link is healthy
-                                continue
-                            }
-                            val senderId = json.optString("senderId")
-                            val transportId = if (senderId.isNotBlank()) "lan_$senderId" else currentPeer.serviceKey
-                            if (senderId.isNotBlank() && senderId != localNodeId) {
-                                val peerPort = json.optInt("tcpPort", currentPeer.port)
-                                    .takeIf { it in 1..65535 } ?: currentPeer.port
-                                currentPeer = registerPeerEndpoint(
-                                    hostIp = channel.peerKey,
-                                    remoteAddr = channel.host,
-                                    peerNodeId = senderId,
-                                    peerPort = peerPort,
-                                    pinAsManual = currentPeer.isManualPinned
-                                )
-                            }
-                            if ((packetType == "PRESENCE" || packetType == "HELLO") &&
-                                json.optBoolean("replyRequested", false)
-                            ) {
-                                val reply = JSONObject(presenceJsonProvider().toString()).apply {
-                                    put("tcpPort", localTcpPort)
-                                    put("replyRequested", false)
-                                }
-                                writeJsonOnPersistentChannel(channel, reply)
-                            }
-                            onJsonPacketReceived(transportId, json)
-                        }
-                        is DecodedSocketPacket.VoiceTransfer -> {
-                            val senderId = packet.metaJson.optString("senderId")
-                            val transportId = if (senderId.isNotBlank()) "lan_$senderId" else currentPeer.serviceKey
-                            onVoicePacketReceived(transportId, packet.metaJson, packet.audioFile)
-                        }
-                        is DecodedSocketPacket.ImageTransfer -> {
-                            val senderId = packet.metaJson.optString("senderId")
-                            val transportId = if (senderId.isNotBlank()) "lan_$senderId" else currentPeer.serviceKey
-                            onImagePacketReceived(transportId, packet.metaJson, packet.imageFile)
-                        }
+                    val packetType = json.optString("packetType").ifBlank { json.optString("type") }
+                    if (packetType == PACKET_KEEP_ALIVE) {
+                        // Heartbeat received — link is healthy
+                        continue
                     }
+                    val senderId = json.optString("senderId")
+                    val transportId = if (senderId.isNotBlank()) "lan_$senderId" else currentPeer.serviceKey
+                    if (senderId.isNotBlank() && senderId != localNodeId) {
+                        val peerPort = json.optInt("tcpPort", currentPeer.port)
+                            .takeIf { it in 1..65535 } ?: currentPeer.port
+                        currentPeer = registerPeerEndpoint(
+                            hostIp = channel.peerKey,
+                            remoteAddr = channel.host,
+                            peerNodeId = senderId,
+                            peerPort = peerPort,
+                            pinAsManual = currentPeer.isManualPinned
+                        )
+                    }
+                    if ((packetType == "PRESENCE" || packetType == "HELLO") &&
+                        json.optBoolean("replyRequested", false)
+                    ) {
+                        val reply = JSONObject(presenceJsonProvider().toString()).apply {
+                            put("tcpPort", localTcpPort)
+                            put("replyRequested", false)
+                        }
+                        writeJsonOnPersistentChannel(channel, reply)
+                    }
+                    onJsonPacketReceived(transportId, json)
                 }
             } catch (e: Throwable) {
                 Log.d(TAG, "Socket TCP persistente cerrado (${channel.peerKey}): ${e.message}")
@@ -561,35 +543,7 @@ class LanNsdTransportManager(
         if (channel.socket.isClosed || !channel.socket.isConnected) return false
         return runCatching {
             synchronized(channel.writeLock) {
-                PacketFrameCodec.writeJsonFrame(channel.output, json)
-            }
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun writeVoiceOnPersistentChannel(
-        channel: PersistentSocketChannel,
-        metaJson: JSONObject,
-        audioFile: File
-    ): Boolean {
-        if (channel.socket.isClosed || !channel.socket.isConnected) return false
-        return runCatching {
-            synchronized(channel.writeLock) {
-                PacketFrameCodec.writeVoiceFrame(channel.output, metaJson, audioFile)
-            }
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun writeImageOnPersistentChannel(
-        channel: PersistentSocketChannel,
-        metaJson: JSONObject,
-        imageFile: File
-    ): Boolean {
-        if (channel.socket.isClosed || !channel.socket.isConnected) return false
-        return runCatching {
-            synchronized(channel.writeLock) {
-                PacketFrameCodec.writeImageFrame(channel.output, metaJson, imageFile)
+                PacketFrameCodec.writeJsonLine(channel.writer, json)
             }
             true
         }.getOrDefault(false)
@@ -819,21 +773,32 @@ class LanNsdTransportManager(
         val outboundJson = JSONObject(json.toString()).apply {
             if (!has("tcpPort")) put("tcpPort", localTcpPort)
         }
-        val uniqueTargets = discoveredPeers.values
-            .distinctBy { it.host.hostAddress }
 
         scope.launch(Dispatchers.IO) {
+            val sentIps = HashSet<String>()
+
+            // 1. Write immediately to every already-open persistent TCP socket with instant flush()
+            activeChannels.entries.toList().forEach { (ip, channel) ->
+                val knownPeer = findPeerByIp(ip)
+                if (knownPeer != null && knownPeer.serviceKey == excludeTransportId) {
+                    sentIps.add(ip)
+                    return@forEach
+                }
+                if (writeJsonOnPersistentChannel(channel, outboundJson)) {
+                    sentIps.add(ip)
+                } else {
+                    closePersistentChannel(ip, expectedSocket = channel.socket)
+                }
+            }
+
+            // 2. Reconnect & send immediately for any known peer whose socket was not open
+            val uniqueTargets = discoveredPeers.values
+                .distinctBy { it.host.hostAddress }
             uniqueTargets.forEach { peer ->
                 if (peer.serviceKey == excludeTransportId) return@forEach
                 val ip = peer.host.hostAddress ?: return@forEach
-                val channel = activeChannels[ip]
-                if (channel != null && writeJsonOnPersistentChannel(channel, outboundJson)) {
-                    return@forEach
-                }
-                // Persistent channel was missing or dropped — reconnect & send directly
-                if (channel != null) {
-                    closePersistentChannel(ip, expectedSocket = channel.socket)
-                }
+                if (ip in sentIps) return@forEach
+
                 val reconnected = openAndHandshakePersistentSocket(
                     hostIp = ip,
                     port = peer.port,
@@ -851,63 +816,21 @@ class LanNsdTransportManager(
 
     fun sendVoiceToAll(metaJson: JSONObject, audioFile: File, excludeTransportId: String? = null) {
         if ((discoveredPeers.isEmpty() && activeChannels.isEmpty()) || !audioFile.exists()) return
-        val uniqueTargets = discoveredPeers.values
-            .distinctBy { it.host.hostAddress }
-
         scope.launch(Dispatchers.IO) {
-            uniqueTargets.forEach { peer ->
-                if (peer.serviceKey == excludeTransportId) return@forEach
-                val ip = peer.host.hostAddress ?: return@forEach
-                val channel = activeChannels[ip]
-                if (channel != null && writeVoiceOnPersistentChannel(channel, metaJson, audioFile)) {
-                    return@forEach
-                }
-                if (channel != null) {
-                    closePersistentChannel(ip, expectedSocket = channel.socket)
-                }
-                val reconnected = openAndHandshakePersistentSocket(
-                    hostIp = ip,
-                    port = peer.port,
-                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
-                    readTimeoutMs = MANUAL_READ_TIMEOUT_MS,
-                    pinAsManual = peer.isManualPinned
-                )
-                val freshChannel = activeChannels[ip]
-                if (reconnected != null && freshChannel != null) {
-                    writeVoiceOnPersistentChannel(freshChannel, metaJson, audioFile)
-                }
-            }
+            val audioBytes = runCatching { audioFile.readBytes() }.getOrNull() ?: return@launch
+            if (audioBytes.isEmpty()) return@launch
+            val inlineJson = PacketFrameCodec.buildInlineVoiceJson(metaJson, audioBytes)
+            sendJsonToAll(inlineJson, excludeTransportId)
         }
     }
 
     fun sendImageToAll(metaJson: JSONObject, imageFile: File, excludeTransportId: String? = null) {
         if ((discoveredPeers.isEmpty() && activeChannels.isEmpty()) || !imageFile.exists()) return
-        val uniqueTargets = discoveredPeers.values
-            .distinctBy { it.host.hostAddress }
-
         scope.launch(Dispatchers.IO) {
-            uniqueTargets.forEach { peer ->
-                if (peer.serviceKey == excludeTransportId) return@forEach
-                val ip = peer.host.hostAddress ?: return@forEach
-                val channel = activeChannels[ip]
-                if (channel != null && writeImageOnPersistentChannel(channel, metaJson, imageFile)) {
-                    return@forEach
-                }
-                if (channel != null) {
-                    closePersistentChannel(ip, expectedSocket = channel.socket)
-                }
-                val reconnected = openAndHandshakePersistentSocket(
-                    hostIp = ip,
-                    port = peer.port,
-                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
-                    readTimeoutMs = MANUAL_READ_TIMEOUT_MS,
-                    pinAsManual = peer.isManualPinned
-                )
-                val freshChannel = activeChannels[ip]
-                if (reconnected != null && freshChannel != null) {
-                    writeImageOnPersistentChannel(freshChannel, metaJson, imageFile)
-                }
-            }
+            val imageBytes = runCatching { imageFile.readBytes() }.getOrNull() ?: return@launch
+            if (imageBytes.isEmpty()) return@launch
+            val inlineJson = PacketFrameCodec.buildInlineImageJson(metaJson, imageBytes)
+            sendJsonToAll(inlineJson, excludeTransportId)
         }
     }
 
@@ -943,81 +866,64 @@ class LanNsdTransportManager(
             socket.keepAlive = true
             socket.soTimeout = PERSISTENT_READ_TIMEOUT_MS
 
-            val dis = DataInputStream(BufferedInputStream(socket.getInputStream()))
-            val dos = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+            val reader = PacketFrameCodec.createLineReader(socket.getInputStream())
+            val writer = PacketFrameCodec.createLineWriter(socket.getOutputStream())
 
-            // Read first frame to validate peer & channel
-            val firstPacket = PacketFrameCodec.readFrame(dis, voiceClipsDir)
-            if (firstPacket == null) {
+            // Read first NDJSON line to validate peer & channel
+            val json = PacketFrameCodec.readJsonLine(reader)
+            if (json == null) {
                 runCatching { socket.close() }
                 return
             }
 
-            when (firstPacket) {
-                is DecodedSocketPacket.JsonControl -> {
-                    val json = firstPacket.json
-                    val packetType = json.optString("packetType")
-                    val peerNodeId = json.optString("senderId")
-                    val peerChannel = json.optInt("channel", activeChannel)
-                    val peerPort = json.optInt("tcpPort", TCP_MESH_PORT)
-                        .takeIf { it in 1..65535 } ?: TCP_MESH_PORT
+            val packetType = json.optString("packetType").ifBlank { json.optString("type") }
+            val peerNodeId = json.optString("senderId")
+            val peerChannel = json.optInt("channel", activeChannel)
+            val peerPort = json.optInt("tcpPort", TCP_MESH_PORT)
+                .takeIf { it in 1..65535 } ?: TCP_MESH_PORT
 
-                    // Reply immediately if peer is probing / handshaking
-                    if ((packetType == "PRESENCE" || packetType == "HELLO") &&
-                        json.optBoolean("replyRequested", false)
-                    ) {
-                        val reply = JSONObject(presenceJsonProvider().toString()).apply {
-                            put("tcpPort", localTcpPort)
-                            put("replyRequested", false)
-                        }
-                        runCatching {
-                            PacketFrameCodec.writeJsonFrame(dos, reply)
-                        }
-                    }
-
-                    if (remoteAddr == null || peerNodeId.isBlank() || peerNodeId == localNodeId ||
-                        peerChannel != activeChannel
-                    ) {
-                        runCatching { socket.close() }
-                        return
-                    }
-
-                    val peerEndpoint = registerPeerEndpoint(
-                        hostIp = remoteIp,
-                        remoteAddr = remoteAddr,
-                        peerNodeId = peerNodeId,
-                        peerPort = peerPort,
-                        pinAsManual = discoveredPeers.containsKey("manual_$remoteIp")
-                    )
-
-                    val channel = PersistentSocketChannel(
-                        peerKey = remoteIp,
-                        host = remoteAddr,
-                        port = peerPort,
-                        socket = socket,
-                        output = dos
-                    )
-                    installPersistentChannel(channel)
-                    if (packetType != PACKET_KEEP_ALIVE) {
-                        onJsonPacketReceived(peerEndpoint.serviceKey, json)
-                    }
-
-                    // Stay open as a persistent bidirectional TCP channel
-                    launchPersistentReaderLoop(channel, dis, peerEndpoint)
+            // Reply immediately if peer is probing / handshaking
+            if ((packetType == "PRESENCE" || packetType == "HELLO") &&
+                json.optBoolean("replyRequested", false)
+            ) {
+                val reply = JSONObject(presenceJsonProvider().toString()).apply {
+                    put("tcpPort", localTcpPort)
+                    put("replyRequested", false)
                 }
-                is DecodedSocketPacket.VoiceTransfer -> {
-                    val senderId = firstPacket.metaJson.optString("senderId")
-                    val transportId = if (senderId.isNotBlank()) "lan_$senderId" else "lan_$remoteIp"
-                    onVoicePacketReceived(transportId, firstPacket.metaJson, firstPacket.audioFile)
-                    runCatching { socket.close() }
-                }
-                is DecodedSocketPacket.ImageTransfer -> {
-                    val senderId = firstPacket.metaJson.optString("senderId")
-                    val transportId = if (senderId.isNotBlank()) "lan_$senderId" else "lan_$remoteIp"
-                    onImagePacketReceived(transportId, firstPacket.metaJson, firstPacket.imageFile)
-                    runCatching { socket.close() }
+                runCatching {
+                    PacketFrameCodec.writeJsonLine(writer, reply)
                 }
             }
+
+            if (remoteAddr == null || peerNodeId.isBlank() || peerNodeId == localNodeId ||
+                peerChannel != activeChannel
+            ) {
+                runCatching { socket.close() }
+                return
+            }
+
+            val peerEndpoint = registerPeerEndpoint(
+                hostIp = remoteIp,
+                remoteAddr = remoteAddr,
+                peerNodeId = peerNodeId,
+                peerPort = peerPort,
+                pinAsManual = discoveredPeers.containsKey("manual_$remoteIp")
+            )
+
+            val channel = PersistentSocketChannel(
+                peerKey = remoteIp,
+                host = remoteAddr,
+                port = peerPort,
+                socket = socket,
+                writer = writer
+            )
+            installPersistentChannel(channel)
+            if (packetType != PACKET_KEEP_ALIVE) {
+                onJsonPacketReceived(peerEndpoint.serviceKey, json)
+            }
+
+            // Stay open as a persistent bidirectional NDJSON TCP channel
+            launchPersistentReaderLoop(channel, reader, peerEndpoint)
         } catch (e: Throwable) {
             Log.d(TAG, "Conexión entrante LAN cerrada ($remoteIp): ${e.message}")
             runCatching { socket.close() }
@@ -1037,7 +943,7 @@ class LanNsdTransportManager(
         private const val TCP_SCAN_MAX_CONCURRENCY = 48
         private const val MANUAL_CONNECT_TIMEOUT_MS = 2_500
         private const val MANUAL_READ_TIMEOUT_MS = 2_500
-        private const val PERSISTENT_READ_TIMEOUT_MS = 15_000
+        private const val PERSISTENT_READ_TIMEOUT_MS = 18_000
         private const val AUTO_PEER_STALE_MS = 25_000L
         private const val UDP_BEACON_TYPE = "VOXMESH_UDP_BEACON"
         private const val PACKET_KEEP_ALIVE = "KEEP_ALIVE"
