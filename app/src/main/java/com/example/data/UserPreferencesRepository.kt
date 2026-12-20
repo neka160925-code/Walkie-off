@@ -10,10 +10,13 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.FrequentPeer
 import com.example.update.AppUpdater
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 private val Context.radioDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -31,7 +34,8 @@ data class RadioPreferences(
     val autoStartOnBoot: Boolean,
     val liveRadioAutoPlay: Boolean,
     val userStoppedRadio: Boolean,
-    val updateRepo: String
+    val updateRepo: String,
+    val frequentPeers: List<FrequentPeer> = emptyList()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -48,6 +52,7 @@ class UserPreferencesRepository(private val context: Context) {
         val LIVE_RADIO_AUTO_PLAY = booleanPreferencesKey("live_radio_auto_play")
         val USER_STOPPED_RADIO = booleanPreferencesKey("user_stopped_radio")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
+        val FREQUENT_PEERS_JSON = stringPreferencesKey("frequent_peers_json")
     }
 
     val preferencesFlow: Flow<RadioPreferences> = context.radioDataStore.data.map { prefs ->
@@ -67,7 +72,8 @@ class UserPreferencesRepository(private val context: Context) {
             liveRadioAutoPlay = prefs[Keys.LIVE_RADIO_AUTO_PLAY] ?: true,
             userStoppedRadio = prefs[Keys.USER_STOPPED_RADIO] ?: false,
             updateRepo = prefs[Keys.UPDATE_REPO]?.takeIf { it.isNotBlank() }
-                ?: AppUpdater.DEFAULT_REPOSITORY
+                ?: AppUpdater.DEFAULT_REPOSITORY,
+            frequentPeers = parseFrequentPeers(prefs[Keys.FREQUENT_PEERS_JSON])
         )
     }
 
@@ -151,5 +157,186 @@ class UserPreferencesRepository(private val context: Context) {
         context.radioDataStore.edit { prefs ->
             prefs[Keys.UPDATE_REPO] = clean
         }
+    }
+
+    /**
+     * Automatically records or updates a peer's last successful TCP IP address in DataStore.
+     * Merges seamlessly with any manually pinned static favorite IP entry.
+     */
+    suspend fun upsertFrequentPeerFromTcp(
+        deviceId: String,
+        alias: String,
+        ipAddress: String,
+        port: Int = 45455
+    ) {
+        val cleanId = deviceId.trim()
+        val cleanIp = ipAddress.trim()
+        if (cleanId.isBlank() || cleanIp.isBlank()) return
+        val cleanAlias = alias.trim().ifBlank { cleanIp }.take(24)
+        val validPort = port.takeIf { it in 1..65535 } ?: 45455
+        val now = System.currentTimeMillis()
+
+        context.radioDataStore.edit { prefs ->
+            val existing = parseFrequentPeers(prefs[Keys.FREQUENT_PEERS_JSON]).toMutableList()
+            val byDeviceIdx = existing.indexOfFirst { it.deviceId == cleanId }
+            val byManualIpIdx = existing.indexOfFirst {
+                it.deviceId.startsWith("fav_") && it.ipAddress == cleanIp
+            }
+
+            if (byDeviceIdx >= 0) {
+                val current = existing[byDeviceIdx]
+                // If user also had a manual placeholder for this same IP, merge & keep static flag
+                val manualFavoriteMatch = if (byManualIpIdx >= 0 && byManualIpIdx != byDeviceIdx) {
+                    existing.removeAt(byManualIpIdx)
+                } else {
+                    null
+                }
+                val targetIdx = existing.indexOfFirst { it.deviceId == cleanId }
+                if (targetIdx >= 0) {
+                    existing[targetIdx] = current.copy(
+                        alias = cleanAlias,
+                        ipAddress = cleanIp,
+                        port = validPort,
+                        isStaticFavorite = current.isStaticFavorite || (manualFavoriteMatch?.isStaticFavorite == true),
+                        lastConnectedMs = now
+                    )
+                }
+            } else if (byManualIpIdx >= 0) {
+                val manual = existing[byManualIpIdx]
+                existing[byManualIpIdx] = manual.copy(
+                    deviceId = cleanId,
+                    alias = if (manual.alias.isBlank() || manual.alias == cleanIp) cleanAlias else manual.alias,
+                    ipAddress = cleanIp,
+                    port = validPort,
+                    lastConnectedMs = now
+                )
+            } else {
+                existing.add(
+                    FrequentPeer(
+                        deviceId = cleanId,
+                        alias = cleanAlias,
+                        ipAddress = cleanIp,
+                        port = validPort,
+                        isStaticFavorite = false,
+                        lastConnectedMs = now
+                    )
+                )
+            }
+
+            prefs[Keys.FREQUENT_PEERS_JSON] = serializeFrequentPeers(trimAndSortFrequentPeers(existing))
+        }
+    }
+
+    /**
+     * Saves or edits a manually pinned favorite static IP in DataStore.
+     */
+    suspend fun saveFavoriteStaticPeer(
+        alias: String,
+        ipAddress: String,
+        port: Int = 45455,
+        existingDeviceId: String? = null
+    ) {
+        val cleanIp = ipAddress.trim()
+        if (cleanIp.isBlank()) return
+        val cleanAlias = alias.trim().ifBlank { cleanIp }.take(24)
+        val validPort = port.takeIf { it in 1..65535 } ?: 45455
+        val now = System.currentTimeMillis()
+
+        context.radioDataStore.edit { prefs ->
+            val existing = parseFrequentPeers(prefs[Keys.FREQUENT_PEERS_JSON]).toMutableList()
+            val idx = when {
+                !existingDeviceId.isNullOrBlank() -> existing.indexOfFirst { it.deviceId == existingDeviceId }
+                else -> existing.indexOfFirst { it.ipAddress == cleanIp }
+            }
+
+            if (idx >= 0) {
+                val current = existing[idx]
+                existing[idx] = current.copy(
+                    alias = cleanAlias,
+                    ipAddress = cleanIp,
+                    port = validPort,
+                    isStaticFavorite = true,
+                    lastConnectedMs = now
+                )
+            } else {
+                existing.add(
+                    FrequentPeer(
+                        deviceId = "fav_${cleanIp.replace(".", "_")}",
+                        alias = cleanAlias,
+                        ipAddress = cleanIp,
+                        port = validPort,
+                        isStaticFavorite = true,
+                        lastConnectedMs = now
+                    )
+                )
+            }
+
+            prefs[Keys.FREQUENT_PEERS_JSON] = serializeFrequentPeers(trimAndSortFrequentPeers(existing))
+        }
+    }
+
+    suspend fun removeFrequentPeer(deviceId: String) {
+        if (deviceId.isBlank()) return
+        context.radioDataStore.edit { prefs ->
+            val updated = parseFrequentPeers(prefs[Keys.FREQUENT_PEERS_JSON])
+                .filterNot { it.deviceId == deviceId }
+            prefs[Keys.FREQUENT_PEERS_JSON] = serializeFrequentPeers(updated)
+        }
+    }
+
+    private fun trimAndSortFrequentPeers(list: List<FrequentPeer>): List<FrequentPeer> {
+        return list
+            .distinctBy { it.deviceId }
+            .sortedWith(
+                compareByDescending<FrequentPeer> { it.isStaticFavorite }
+                    .thenByDescending { it.lastConnectedMs }
+            )
+            .take(MAX_FREQUENT_PEERS)
+    }
+
+    private fun parseFrequentPeers(rawJson: String?): List<FrequentPeer> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val deviceId = obj.optString("deviceId").trim()
+                    val ipAddress = obj.optString("ipAddress").trim()
+                    if (deviceId.isBlank() || ipAddress.isBlank()) continue
+                    add(
+                        FrequentPeer(
+                            deviceId = deviceId,
+                            alias = obj.optString("alias").ifBlank { ipAddress },
+                            ipAddress = ipAddress,
+                            port = obj.optInt("port", 45455).takeIf { it in 1..65535 } ?: 45455,
+                            isStaticFavorite = obj.optBoolean("isStaticFavorite", false),
+                            lastConnectedMs = obj.optLong("lastConnectedMs", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeFrequentPeers(peers: List<FrequentPeer>): String {
+        val array = JSONArray()
+        peers.forEach { peer ->
+            array.put(
+                JSONObject().apply {
+                    put("deviceId", peer.deviceId)
+                    put("alias", peer.alias)
+                    put("ipAddress", peer.ipAddress)
+                    put("port", peer.port)
+                    put("isStaticFavorite", peer.isStaticFavorite)
+                    put("lastConnectedMs", peer.lastConnectedMs)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    companion object {
+        private const val MAX_FREQUENT_PEERS = 20
     }
 }

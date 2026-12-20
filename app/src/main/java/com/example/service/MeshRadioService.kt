@@ -5,6 +5,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -41,6 +46,9 @@ class MeshRadioService : Service() {
     private var explicitStopRequested = false
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastWifiSignature: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,6 +56,7 @@ class MeshRadioService : Service() {
         super.onCreate()
         RadioNotificationHelper.ensureChannels(this)
         acquireWifiAndMulticastLocks()
+        registerWifiNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -94,6 +103,7 @@ class MeshRadioService : Service() {
 
     override fun onDestroy() {
         notificationObserverJob?.cancel()
+        unregisterWifiNetworkCallback()
         releaseWifiAndMulticastLocks()
         val controller = RadioRuntimeController.getInstance(applicationContext)
         controller.onServiceDestroyed(explicitStop = explicitStopRequested)
@@ -101,6 +111,61 @@ class MeshRadioService : Service() {
         releaseNearbyConnectionsClient()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerWifiNetworkCallback() {
+        if (wifiNetworkCallback != null) return
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handleWifiNetworkChanged("avail_${network}")
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val ipv4 = linkProperties.linkAddresses
+                    .mapNotNull { it.address?.hostAddress }
+                    .firstOrNull { !it.contains(":") && !it.startsWith("127.") }
+                if (!ipv4.isNullOrBlank()) {
+                    handleWifiNetworkChanged("ip_$ipv4")
+                }
+            }
+
+            override fun onLost(network: Network) {
+                lastWifiSignature = null
+                serviceScope.launch {
+                    RadioRuntimeController.getInstance(applicationContext).refreshLocalIpAddress()
+                }
+            }
+        }
+
+        runCatching {
+            cm.registerNetworkCallback(request, callback)
+            wifiNetworkCallback = callback
+        }.onFailure { e ->
+            Log.w(TAG, "No se pudo registrar ConnectivityManager.NetworkCallback para Wi-Fi: ${e.message}")
+        }
+    }
+
+    private fun handleWifiNetworkChanged(signature: String) {
+        if (explicitStopRequested) return
+        if (signature == lastWifiSignature) return
+        lastWifiSignature = signature
+        serviceScope.launch {
+            RadioRuntimeController.getInstance(applicationContext).onWifiNetworkChanged()
+        }
+    }
+
+    private fun unregisterWifiNetworkCallback() {
+        val cb = wifiNetworkCallback ?: return
+        wifiNetworkCallback = null
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
     }
 
     private fun releaseNearbyConnectionsClient() {

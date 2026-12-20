@@ -6,6 +6,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.model.ConnectedPeer
 import com.example.model.DeliveryStatus
+import com.example.model.FrequentPeer
 import com.example.model.GeoFix
 import com.example.model.MessageType
 import com.example.model.PeerLinkEngine
@@ -95,7 +96,9 @@ private data class ImageMetaPacket(
 
 class NearbyMeshManager(
     private val context: Context,
-    private val voiceClipsDir: File
+    private val voiceClipsDir: File,
+    private val frequentPeersProvider: () -> List<FrequentPeer> = { emptyList() },
+    private val onTcpPeerConnected: (deviceId: String, alias: String, ipAddress: String, port: Int) -> Unit = { _, _, _, _ -> }
 ) {
     private val chatImagesDir: File = File(voiceClipsDir.parentFile ?: voiceClipsDir, "chat_images")
     private val connectionsClient: ConnectionsClient = Nearby.getConnectionsClient(context)
@@ -124,7 +127,9 @@ class NearbyMeshManager(
             if (_isRadioActive.value) {
                 broadcastPresencePacket(emptyList())
             }
-        }
+        },
+        frequentPeersProvider = frequentPeersProvider,
+        onTcpPeerConnected = onTcpPeerConnected
     )
 
     private val wifiAwareTransport = WifiAwareTransportManager(
@@ -177,6 +182,10 @@ class NearbyMeshManager(
     val autoTurboStatusText: StateFlow<String?> = _autoTurboStatusText.asStateFlow()
 
     fun refreshLocalIpAddress(): String? = lanNsdTransport.refreshLocalIpAddress()
+
+    fun triggerFrequentPeersPriorityConnect() {
+        lanNsdTransport.triggerPriorityFrequentPeersConnect()
+    }
 
     suspend fun connectToManualIp(rawInput: String): ManualIpConnectResult =
         lanNsdTransport.connectToManualIp(rawInput)

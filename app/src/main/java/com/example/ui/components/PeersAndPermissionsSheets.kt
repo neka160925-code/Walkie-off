@@ -22,6 +22,8 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Mic
@@ -41,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -70,6 +73,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.model.ChatTarget
 import com.example.model.ConnectedPeer
+import com.example.model.FrequentPeer
 import com.example.model.WifiDirectPeerInfo
 import com.example.update.ReleaseInfo
 import com.example.ui.theme.CyberCyan
@@ -169,16 +173,21 @@ fun ConnectedPeersBottomSheet(
     autoTurboSecondsRemaining: Int,
     autoTurboStatusText: String?,
     wifiDirectPeers: List<WifiDirectPeerInfo>,
+    frequentPeers: List<FrequentPeer> = emptyList(),
     onDismiss: () -> Unit,
     onSelectChannelBroadcast: () -> Unit,
     onSelectPeerForPrivateChat: (ConnectedPeer) -> Unit,
     onReconnectClick: () -> Unit,
     onConnectByIp: (String) -> Unit,
+    onSaveFavoriteStaticIp: (alias: String, rawIp: String, existingDeviceId: String?) -> Unit = { _, _, _ -> },
+    onRemoveFrequentPeer: (String) -> Unit = {},
     onSearchLongRangeNow: () -> Unit,
     onConnectWifiDirectPeer: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showConnectByIpDialog by remember { mutableStateOf(false) }
+    var showFavoriteIpDialog by remember { mutableStateOf(false) }
+    var editingFrequentPeer by remember { mutableStateOf<FrequentPeer?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -463,8 +472,9 @@ fun ConnectedPeersBottomSheet(
                 }
             }
 
-            // Local IP Display + Direct Manual TCP 45455 Connection Card
+            // Local IP Display + Direct Manual TCP 45455 Connection + Frequent Peers Saved IPs Card
             item(key = "local_ip_card") {
+                val connectedNodeIds = remember(peers) { peers.map { it.nodeId }.toSet() }
                 Surface(
                     color = PitchBlack,
                     shape = RoundedCornerShape(14.dp),
@@ -473,69 +483,223 @@ fun ConnectedPeersBottomSheet(
                         .fillMaxWidth()
                         .testTag("local_ip_connection_card")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Router,
-                                contentDescription = null,
-                                tint = CyberCyan,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.local_ip_card_label),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Router,
+                                    contentDescription = null,
+                                    tint = CyberCyan,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.local_ip_card_label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                    Text(
+                                        text = localIpAddress ?: stringResource(R.string.local_ip_unavailable),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (localIpAddress != null) NeonEmerald else TextMuted,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.testTag("local_ip_value_text")
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Button(
+                                onClick = { showConnectByIpDialog = true },
+                                enabled = !isConnectingManualIp,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CyberCyan,
+                                    contentColor = PitchBlack,
+                                    disabledContainerColor = PitchSurfaceElevated,
+                                    disabledContentColor = TextMuted
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("connect_by_ip_button")
+                            ) {
+                                if (isConnectingManualIp) {
+                                    CircularProgressIndicator(
+                                        color = CyberCyan,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
                                 Text(
-                                    text = localIpAddress ?: stringResource(R.string.local_ip_unavailable),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (localIpAddress != null) NeonEmerald else TextMuted,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("local_ip_value_text")
+                                    text = stringResource(R.string.connect_by_ip_button),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                        HorizontalDivider(color = PitchSurfaceBorder.copy(alpha = 0.7f))
 
-                        Button(
-                            onClick = { showConnectByIpDialog = true },
-                            enabled = !isConnectingManualIp,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CyberCyan,
-                                contentColor = PitchBlack,
-                                disabledContainerColor = PitchSurfaceElevated,
-                                disabledContentColor = TextMuted
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("connect_by_ip_button")
+                        // Frequent Peers (DataStore) Header + Pin Static IP Button
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            if (isConnectingManualIp) {
-                                CircularProgressIndicator(
-                                    color = CyberCyan,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.frequent_peers_section_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NeonEmerald,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.frequent_peers_section_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    editingFrequentPeer = null
+                                    showFavoriteIpDialog = true
+                                },
+                                border = BorderStroke(1.dp, TacticalAmber.copy(alpha = 0.75f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("pin_favorite_ip_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.frequent_peers_pin_static_button),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TacticalAmber,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (frequentPeers.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.connect_by_ip_button),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
+                                text = stringResource(R.string.frequent_peers_empty_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
                             )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                frequentPeers.forEach { savedPeer ->
+                                    val isOnlineNow = savedPeer.deviceId in connectedNodeIds
+                                    val ipTarget = if (savedPeer.port != 45455) {
+                                        "${savedPeer.ipAddress}:${savedPeer.port}"
+                                    } else {
+                                        savedPeer.ipAddress
+                                    }
+                                    Surface(
+                                        onClick = { onConnectByIp(ipTarget) },
+                                        color = PitchSurfaceElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            when {
+                                                isOnlineNow -> NeonEmerald.copy(alpha = 0.75f)
+                                                savedPeer.isStaticFavorite -> TacticalAmber.copy(alpha = 0.55f)
+                                                else -> PitchSurfaceBorder
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("frequent_peer_item_${savedPeer.deviceId}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = savedPeer.alias,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = TextPrimary,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Text(
+                                                        text = if (savedPeer.isStaticFavorite) {
+                                                            stringResource(R.string.frequent_peers_badge_static)
+                                                        } else {
+                                                            stringResource(R.string.frequent_peers_badge_auto)
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (savedPeer.isStaticFavorite) TacticalAmber else CyberCyan,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    if (isOnlineNow) {
+                                                        Text(
+                                                            text = stringResource(R.string.frequent_peers_badge_online),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = NeonEmerald,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = ipTarget,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = CyberCyan
+                                                )
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(
+                                                    onClick = {
+                                                        editingFrequentPeer = savedPeer
+                                                        showFavoriteIpDialog = true
+                                                    },
+                                                    modifier = Modifier.testTag("edit_frequent_peer_${savedPeer.deviceId}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Edit,
+                                                        contentDescription = stringResource(R.string.cd_edit_frequent_peer),
+                                                        tint = TacticalAmber,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onRemoveFrequentPeer(savedPeer.deviceId) },
+                                                    modifier = Modifier.testTag("delete_frequent_peer_${savedPeer.deviceId}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = stringResource(R.string.cd_remove_frequent_peer),
+                                                        tint = TextSecondary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -743,6 +907,161 @@ fun ConnectedPeersBottomSheet(
             }
         )
     }
+
+    if (showFavoriteIpDialog) {
+        FavoriteStaticIpDialog(
+            localIpAddress = localIpAddress,
+            existingPeer = editingFrequentPeer,
+            onDismiss = {
+                showFavoriteIpDialog = false
+                editingFrequentPeer = null
+            },
+            onSaveAndConnect = { alias, ip, existingId ->
+                showFavoriteIpDialog = false
+                editingFrequentPeer = null
+                onSaveFavoriteStaticIp(alias, ip, existingId)
+            }
+        )
+    }
+}
+
+@Composable
+private fun FavoriteStaticIpDialog(
+    localIpAddress: String?,
+    existingPeer: FrequentPeer?,
+    onDismiss: () -> Unit,
+    onSaveAndConnect: (alias: String, ipAddress: String, existingDeviceId: String?) -> Unit
+) {
+    val subnetPrefix = remember(localIpAddress) {
+        val parts = localIpAddress?.split(".")
+        if (parts != null && parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}." else ""
+    }
+    val exampleIp = if (subnetPrefix.isNotEmpty()) "${subnetPrefix}74" else "192.168.1.74"
+    var aliasDraft by remember(existingPeer) { mutableStateOf(existingPeer?.alias.orEmpty()) }
+    var ipDraft by remember(existingPeer, subnetPrefix) {
+        mutableStateOf(
+            existingPeer?.let { peer ->
+                if (peer.port != 45455) "${peer.ipAddress}:${peer.port}" else peer.ipAddress
+            } ?: subnetPrefix
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PitchSurface,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = stringResource(
+                    if (existingPeer == null) R.string.frequent_peers_dialog_add_title
+                    else R.string.frequent_peers_dialog_edit_title
+                ),
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.frequent_peers_alias_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = aliasDraft,
+                    onValueChange = { if (it.length <= 24) aliasDraft = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.frequent_peers_alias_hint),
+                            color = TextMuted
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TacticalAmber,
+                        unfocusedBorderColor = PitchSurfaceBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = NeonEmerald,
+                        focusedContainerColor = PitchBlack,
+                        unfocusedContainerColor = PitchBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("favorite_peer_alias_input")
+                )
+
+                Text(
+                    text = stringResource(R.string.frequent_peers_ip_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = ipDraft,
+                    onValueChange = { input ->
+                        if (input.length <= 21) {
+                            ipDraft = input.filter { it.isDigit() || it == '.' || it == ':' }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.connect_by_ip_input_hint, exampleIp),
+                            color = TextMuted
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyberCyan,
+                        unfocusedBorderColor = PitchSurfaceBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = NeonEmerald,
+                        focusedContainerColor = PitchBlack,
+                        unfocusedContainerColor = PitchBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("favorite_peer_ip_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSaveAndConnect(
+                        aliasDraft.trim(),
+                        ipDraft.trim(),
+                        existingPeer?.deviceId
+                    )
+                },
+                enabled = ipDraft.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeonEmerald,
+                    contentColor = PitchBlack
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("confirm_save_favorite_ip_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.frequent_peers_save_and_connect),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.height(48.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.cancel_action),
+                    color = TextSecondary
+                )
+            }
+        }
+    )
 }
 
 @Composable

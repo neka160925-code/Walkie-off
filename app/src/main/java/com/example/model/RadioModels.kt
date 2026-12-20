@@ -122,6 +122,15 @@ data class WifiDirectPeerInfo(
     val isInvited: Boolean = false
 )
 
+data class FrequentPeer(
+    val deviceId: String,
+    val alias: String,
+    val ipAddress: String,
+    val port: Int = 45455,
+    val isStaticFavorite: Boolean = false,
+    val lastConnectedMs: Long = System.currentTimeMillis()
+)
+
 data class ConnectedPeer(
     val endpointId: String,
     val nodeId: String,
@@ -236,6 +245,7 @@ data class RadioUiState(
     val autoTurboSecondsRemaining: Int = 0,
     val autoTurboStatusText: String? = null,
     val wifiDirectPeers: List<WifiDirectPeerInfo> = emptyList(),
+    val frequentPeers: List<FrequentPeer> = emptyList(),
     val localIpAddress: String? = null,
     val isConnectingManualIp: Boolean = false,
     val isServiceRunning: Boolean = false,

@@ -263,4 +263,23 @@
     <string name="notif_playing_voice_status">🔊 Reproduciendo audio de %1$s…</string>
     <string name="notif_reply_target_channel">CH-%1$d</string>
     <string name="notif_reply_target_private">🔒 %1$s</string>
+
+    <!-- Compañeros Frecuentes con IP Guardada (Reconexión < 1s) -->
+    <string name="frequent_peers_section_title">⚡ Compañeros Frecuentes (IP Guardada)</string>
+    <string name="frequent_peers_section_subtitle">Se enlazan en &lt; 1s al abrir la app o entrar al Wi-Fi antes del escaneo general.</string>
+    <string name="frequent_peers_pin_static_button">⭐ Fijar IP</string>
+    <string name="frequent_peers_badge_static">⭐ Fija</string>
+    <string name="frequent_peers_badge_auto">⚡ Auto</string>
+    <string name="frequent_peers_badge_online">🟢 En línea</string>
+    <string name="frequent_peers_empty_hint">Aún sin IPs guardadas. Al conectarte por TCP se guardarán aquí automáticamente o fija una IP estática.</string>
+    <string name="frequent_peers_dialog_add_title">⭐ Fijar IP Estática Favorita</string>
+    <string name="frequent_peers_dialog_edit_title">✏️ Editar IP de Compañero</string>
+    <string name="frequent_peers_alias_label">Alias del compañero</string>
+    <string name="frequent_peers_alias_hint">Ej. Base-Casa, Bravo-02</string>
+    <string name="frequent_peers_ip_label">IP estática local (Puerto 45455)</string>
+    <string name="frequent_peers_save_and_connect">Guardar y conectar</string>
+    <string name="frequent_peers_saved_notice">⭐ IP favorita guardada (%1$s · %2$s)</string>
+    <string name="frequent_peers_removed_notice">Compañero frecuente eliminado</string>
+    <string name="cd_edit_frequent_peer">Editar IP guardada del compañero</string>
+    <string name="cd_remove_frequent_peer">Eliminar compañero frecuente</string>
 </resources>

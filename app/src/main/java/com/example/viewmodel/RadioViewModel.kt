@@ -76,6 +76,20 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectToPeerByIp(rawIp: String) = controller.connectToPeerByIp(rawIp)
 
+    fun saveFavoriteStaticIp(
+        alias: String,
+        rawIp: String,
+        existingDeviceId: String? = null,
+        connectImmediately: Boolean = true
+    ) = controller.saveFavoriteStaticIp(
+        alias = alias,
+        rawIp = rawIp,
+        existingDeviceId = existingDeviceId,
+        connectImmediately = connectImmediately
+    )
+
+    fun removeFrequentPeer(deviceId: String) = controller.removeFrequentPeer(deviceId)
+
     fun triggerLongRangeSearchNow() = controller.triggerLongRangeSearchNow()
 
     fun setTurboWifiDirectEnabled(enabled: Boolean) = controller.setTurboWifiDirectEnabled(enabled)

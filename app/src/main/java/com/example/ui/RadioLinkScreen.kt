@@ -653,11 +653,21 @@ fun RadioLinkScreen(
             autoTurboSecondsRemaining = uiState.autoTurboSecondsRemaining,
             autoTurboStatusText = uiState.autoTurboStatusText,
             wifiDirectPeers = uiState.wifiDirectPeers,
+            frequentPeers = uiState.frequentPeers,
             onDismiss = { showPeersSheet = false },
             onSelectChannelBroadcast = { viewModel.selectChatTarget(ChatTarget.ChannelBroadcast) },
             onSelectPeerForPrivateChat = viewModel::selectPeerForPrivateChat,
             onReconnectClick = viewModel::reconnectRadio,
             onConnectByIp = viewModel::connectToPeerByIp,
+            onSaveFavoriteStaticIp = { alias, rawIp, existingDeviceId ->
+                viewModel.saveFavoriteStaticIp(
+                    alias = alias,
+                    rawIp = rawIp,
+                    existingDeviceId = existingDeviceId,
+                    connectImmediately = true
+                )
+            },
+            onRemoveFrequentPeer = viewModel::removeFrequentPeer,
             onSearchLongRangeNow = viewModel::triggerLongRangeSearchNow,
             onConnectWifiDirectPeer = viewModel::connectWifiDirectPeer
         )

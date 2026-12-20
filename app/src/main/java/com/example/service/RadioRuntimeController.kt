@@ -59,7 +59,14 @@ class RadioRuntimeController private constructor(private val appContext: Context
 
     private val preferencesRepo = UserPreferencesRepository(appContext)
     private val historyStore = LocalHistoryStore(appContext)
-    private val meshManager = NearbyMeshManager(appContext, historyStore.voiceClipsDir)
+    private val meshManager = NearbyMeshManager(
+        context = appContext,
+        voiceClipsDir = historyStore.voiceClipsDir,
+        frequentPeersProvider = { _uiState.value.frequentPeers },
+        onTcpPeerConnected = { deviceId, alias, ipAddress, port ->
+            saveTcpPeerAsFrequent(deviceId, alias, ipAddress, port)
+        }
+    )
     private val audioEngine = RadioAudioEngine(
         context = appContext,
         voiceClipsDir = historyStore.voiceClipsDir,
@@ -107,6 +114,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
                     autoStartOnBoot = prefs.autoStartOnBoot,
                     liveRadioAutoPlay = prefs.liveRadioAutoPlay,
                     updateRepo = prefs.updateRepo,
+                    frequentPeers = prefs.frequentPeers,
                     messages = storedHistory
                 )
             }
@@ -144,6 +152,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
                         autoStartOnBoot = prefs.autoStartOnBoot,
                         liveRadioAutoPlay = prefs.liveRadioAutoPlay,
                         updateRepo = prefs.updateRepo,
+                        frequentPeers = prefs.frequentPeers,
                         activeChatTarget = if (channelChanged) {
                             ChatTarget.ChannelBroadcast
                         } else {
@@ -472,7 +481,8 @@ class RadioRuntimeController private constructor(private val appContext: Context
                         zoneLabel = prefs.zoneLabel,
                         selectedChannel = prefs.selectedChannel,
                         liveRadioAutoPlay = prefs.liveRadioAutoPlay,
-                        autoStartOnBoot = prefs.autoStartOnBoot
+                        autoStartOnBoot = prefs.autoStartOnBoot,
+                        frequentPeers = prefs.frequentPeers
                     )
                 }
                 isInitialized = true
@@ -481,6 +491,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
             userExplicitlyStopped = false
             refreshPermissionsState(autoStartService = false)
             ensureMeshEnginesRunning(forceRestart = false)
+            meshManager.triggerFrequentPeersPriorityConnect()
         }
     }
 
@@ -590,6 +601,92 @@ class RadioRuntimeController private constructor(private val appContext: Context
     fun refreshLocalIpAddress() {
         val ip = meshManager.refreshLocalIpAddress()
         _uiState.update { it.copy(localIpAddress = ip) }
+    }
+
+    /**
+     * Called by MeshRadioService's ConnectivityManager.NetworkCallback whenever Wi-Fi connects
+     * or changes IP: refreshes the local IP and immediately fires 300ms parallel TCP connections
+     * to every saved Frequent Peer before the general subnet sweep.
+     */
+    fun onWifiNetworkChanged() {
+        refreshLocalIpAddress()
+        if (_uiState.value.isServiceRunning && PermissionHelper.hasCoreRadioPermissions(appContext)) {
+            if (!meshManager.isRadioActive.value) {
+                ensureMeshEnginesRunning(forceRestart = false)
+            }
+            meshManager.triggerFrequentPeersPriorityConnect()
+        }
+    }
+
+    private fun saveTcpPeerAsFrequent(
+        deviceId: String,
+        alias: String,
+        ipAddress: String,
+        port: Int
+    ) {
+        if (deviceId.isBlank() || deviceId == _uiState.value.localNodeId) return
+        if (!LanNsdTransportManager.isValidIpv4Address(ipAddress)) return
+        scope.launch {
+            preferencesRepo.upsertFrequentPeerFromTcp(
+                deviceId = deviceId,
+                alias = alias,
+                ipAddress = ipAddress,
+                port = port
+            )
+        }
+    }
+
+    fun saveFavoriteStaticIp(
+        alias: String,
+        rawIp: String,
+        existingDeviceId: String? = null,
+        connectImmediately: Boolean = true
+    ) {
+        val cleaned = rawIp.trim()
+        val (hostPart, port) = if (cleaned.contains(":")) {
+            val parts = cleaned.split(":", limit = 2)
+            val parsedPort = parts[1].toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: LanNsdTransportManager.TCP_MESH_PORT
+            parts[0].trim() to parsedPort
+        } else {
+            cleaned to LanNsdTransportManager.TCP_MESH_PORT
+        }
+
+        if (!LanNsdTransportManager.isValidIpv4Address(hostPart)) {
+            showTransientNotice(appContext.getString(R.string.manual_ip_invalid_notice))
+            return
+        }
+
+        val myIp = meshManager.refreshLocalIpAddress()
+        if (myIp != null && hostPart == myIp && port == LanNsdTransportManager.TCP_MESH_PORT) {
+            showTransientNotice(appContext.getString(R.string.manual_ip_self_notice))
+            return
+        }
+
+        val finalAlias = alias.trim().ifBlank { hostPart }.take(24)
+        scope.launch {
+            preferencesRepo.saveFavoriteStaticPeer(
+                alias = finalAlias,
+                ipAddress = hostPart,
+                port = port,
+                existingDeviceId = existingDeviceId
+            )
+            showTransientNotice(
+                appContext.getString(R.string.frequent_peers_saved_notice, finalAlias, hostPart)
+            )
+            if (connectImmediately) {
+                val target = if (port != LanNsdTransportManager.TCP_MESH_PORT) "$hostPart:$port" else hostPart
+                connectToPeerByIp(target)
+            }
+        }
+    }
+
+    fun removeFrequentPeer(deviceId: String) {
+        if (deviceId.isBlank()) return
+        scope.launch {
+            preferencesRepo.removeFrequentPeer(deviceId)
+            showTransientNotice(appContext.getString(R.string.frequent_peers_removed_notice))
+        }
     }
 
     fun triggerLongRangeSearchNow() {

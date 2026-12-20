@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
+import com.example.model.FrequentPeer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +69,9 @@ class LanNsdTransportManager(
     private val onJsonPacketReceived: (transportId: String, json: JSONObject) -> Unit,
     private val onVoicePacketReceived: (transportId: String, metaJson: JSONObject, audioFile: File) -> Unit,
     private val onImagePacketReceived: (transportId: String, metaJson: JSONObject, imageFile: File) -> Unit = { _, _, _ -> },
-    private val onPeerDiscovered: () -> Unit = {}
+    private val onPeerDiscovered: () -> Unit = {},
+    private val frequentPeersProvider: () -> List<FrequentPeer> = { emptyList() },
+    private val onTcpPeerConnected: (deviceId: String, alias: String, ipAddress: String, port: Int) -> Unit = { _, _, _, _ -> }
 ) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -90,6 +93,7 @@ class LanNsdTransportManager(
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
     private var tcpSubnetScanJob: Job? = null
+    private var priorityFrequentConnectJob: Job? = null
     private var keepAliveJob: Job? = null
     private var udpListenSocket: DatagramSocket? = null
     private var udpListenJob: Job? = null
@@ -271,10 +275,58 @@ class LanNsdTransportManager(
         }
     }
 
+    /**
+     * Immediately attempts parallel TCP connections (timeout = 300ms) against every saved
+     * Frequent Peer IP before general subnet scanning, linking returning phones in < 1 second.
+     */
+    fun triggerPriorityFrequentPeersConnect() {
+        if (!_isActive.value || localNodeId.isBlank()) return
+        priorityFrequentConnectJob?.cancel()
+        priorityFrequentConnectJob = scope.launch(Dispatchers.IO) {
+            refreshLocalIpAddress()
+            connectFrequentPeersImmediately()
+        }
+    }
+
+    private suspend fun connectFrequentPeersImmediately() = coroutineScope {
+        if (!_isActive.value || localNodeId.isBlank()) return@coroutineScope
+        val savedPeers = frequentPeersProvider()
+            .filter { isValidIpv4Address(it.ipAddress) }
+            .distinctBy { "${it.ipAddress}:${it.port}" }
+        if (savedPeers.isEmpty()) return@coroutineScope
+
+        val myIp = refreshLocalIpAddress()
+        val connectedIps = activeTcpSockets.entries
+            .filter { !it.value.isClosed && it.value.isConnected }
+            .map { it.key }
+            .toSet()
+
+        val candidates = savedPeers.filter { peer ->
+            val isSelf = myIp != null && peer.ipAddress == myIp && peer.port == localTcpPort
+            !isSelf && peer.ipAddress !in connectedIps
+        }
+        if (candidates.isEmpty()) return@coroutineScope
+
+        candidates.map { peer ->
+            async(Dispatchers.IO) {
+                if (!isActive || !_isActive.value) return@async
+                openAndHandshakePersistentSocket(
+                    hostIp = peer.ipAddress,
+                    port = peer.port,
+                    connectTimeoutMs = FREQUENT_PEER_CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = FREQUENT_PEER_READ_TIMEOUT_MS,
+                    pinAsManual = peer.isStaticFavorite
+                )
+            }
+        }.awaitAll()
+    }
+
     private fun startTcpSubnetScanner() {
         tcpSubnetScanJob?.cancel()
         tcpSubnetScanJob = scope.launch(Dispatchers.IO) {
-            delay(350L)
+            // Priority Pass (t = 0ms): Parallel 300ms connect to all Frequent Peers BEFORE general /24 scan
+            connectFrequentPeersImmediately()
+
             while (isActive) {
                 val localIp = refreshLocalIpAddress()
                 if (localIp != null) {
@@ -413,6 +465,7 @@ class LanNsdTransportManager(
                 return replyJson
             }
 
+            val peerAlias = replyJson.optString("senderName").ifBlank { hostIp }
             val peerEndpoint = registerPeerEndpoint(
                 hostIp = hostIp,
                 remoteAddr = remoteAddr,
@@ -431,6 +484,7 @@ class LanNsdTransportManager(
                 writer = writer
             )
             installPersistentChannel(channel)
+            onTcpPeerConnected(peerNodeId, peerAlias, hostIp, peerPort)
             onJsonPacketReceived(peerEndpoint.serviceKey, replyJson)
 
             // Launch dedicated continuous BufferedReader.readLine() loop for instant delivery
@@ -740,6 +794,9 @@ class LanNsdTransportManager(
         keepAliveJob?.cancel()
         keepAliveJob = null
 
+        priorityFrequentConnectJob?.cancel()
+        priorityFrequentConnectJob = null
+
         tcpSubnetScanJob?.cancel()
         tcpSubnetScanJob = null
 
@@ -902,6 +959,7 @@ class LanNsdTransportManager(
                 return
             }
 
+            val peerAlias = json.optString("senderName").ifBlank { remoteIp }
             val peerEndpoint = registerPeerEndpoint(
                 hostIp = remoteIp,
                 remoteAddr = remoteAddr,
@@ -918,6 +976,7 @@ class LanNsdTransportManager(
                 writer = writer
             )
             installPersistentChannel(channel)
+            onTcpPeerConnected(peerNodeId, peerAlias, remoteIp, peerPort)
             if (packetType != PACKET_KEEP_ALIVE) {
                 onJsonPacketReceived(peerEndpoint.serviceKey, json)
             }
@@ -938,6 +997,8 @@ class LanNsdTransportManager(
         private const val UDP_BROADCAST_INTERVAL_MS = 2_000L
         private const val KEEP_ALIVE_INTERVAL_MS = 4_000L
         private const val TCP_SUBNET_SCAN_INTERVAL_MS = 5_000L
+        private const val FREQUENT_PEER_CONNECT_TIMEOUT_MS = 300
+        private const val FREQUENT_PEER_READ_TIMEOUT_MS = 900
         private const val TCP_SCAN_CONNECT_TIMEOUT_MS = 150
         private const val TCP_SCAN_READ_TIMEOUT_MS = 1_200
         private const val TCP_SCAN_MAX_CONCURRENCY = 48
