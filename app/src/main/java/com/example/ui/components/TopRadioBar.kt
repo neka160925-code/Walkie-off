@@ -92,6 +92,8 @@ fun TopRadioHeader(
     engineWifiAwareActive: Boolean,
     turboWifiDirectEnabled: Boolean = false,
     turboWifiDirectConnected: Boolean = false,
+    isAutoTurboScanning: Boolean = false,
+    autoTurboSecondsRemaining: Int = 0,
     isBluetoothEnabled: Boolean = true,
     isWifiEnabled: Boolean = true,
     isLocationServiceEnabled: Boolean = true,
@@ -260,8 +262,12 @@ fun TopRadioHeader(
             if (engineNearbyActive) add("Mesh BT")
             if (engineLanNsdActive) add("Wi-Fi LAN")
             if (engineWifiAwareActive) add("Wi-Fi Aware")
-            if (turboWifiDirectEnabled) {
-                add(if (turboWifiDirectConnected) "📡 Direct 150m" else "📡 Direct")
+            if (isAutoTurboScanning) {
+                add("📡 Auto-Turbo ${autoTurboSecondsRemaining}s")
+            } else if (turboWifiDirectConnected) {
+                add("📡 Direct 150m")
+            } else if (turboWifiDirectEnabled) {
+                add("📡 Direct")
             }
         }
         val allAntennasReady = isBluetoothEnabled && isWifiEnabled && isLocationServiceEnabled && allPermissionsGranted

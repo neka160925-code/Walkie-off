@@ -165,13 +165,16 @@ fun ConnectedPeersBottomSheet(
     turboWifiDirectEnabled: Boolean,
     turboWifiDirectConnected: Boolean,
     turboWifiDirectStatus: String?,
+    isAutoTurboScanning: Boolean,
+    autoTurboSecondsRemaining: Int,
+    autoTurboStatusText: String?,
     wifiDirectPeers: List<WifiDirectPeerInfo>,
     onDismiss: () -> Unit,
     onSelectChannelBroadcast: () -> Unit,
     onSelectPeerForPrivateChat: (ConnectedPeer) -> Unit,
     onReconnectClick: () -> Unit,
     onConnectByIp: (String) -> Unit,
-    onToggleTurboWifiDirect: (Boolean) -> Unit,
+    onSearchLongRangeNow: () -> Unit,
     onConnectWifiDirectPeer: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -231,16 +234,25 @@ fun ConnectedPeersBottomSheet(
                 }
             }
 
-            // Optional on-demand Turbo Alcance (Wi-Fi Direct 150m) Switch + Discovered Peers
+            // 100% Automatic Staggered Auto-Turbo (P2P Star + Wi-Fi Direct 150m) + Immediate 20s Manual Sweep Button
             item(key = "turbo_wifi_direct_card") {
+                val isTurboActiveNow = isAutoTurboScanning || turboWifiDirectConnected || turboWifiDirectEnabled
+                val statusSubtitle = autoTurboStatusText
+                    ?: turboWifiDirectStatus
+                    ?: stringResource(R.string.turbo_wifi_direct_subtitle_off)
+
                 Surface(
-                    color = if (turboWifiDirectEnabled) NeonEmeraldContainer.copy(alpha = 0.7f) else PitchBlack,
+                    color = when {
+                        turboWifiDirectConnected -> NeonEmeraldContainer.copy(alpha = 0.72f)
+                        isAutoTurboScanning -> CyberCyanContainer.copy(alpha = 0.65f)
+                        else -> PitchBlack
+                    },
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(
                         1.dp,
                         when {
                             turboWifiDirectConnected -> NeonEmerald
-                            turboWifiDirectEnabled -> CyberCyan
+                            isAutoTurboScanning -> CyberCyan
                             else -> PitchSurfaceBorder
                         }
                     ),
@@ -267,124 +279,178 @@ fun ConnectedPeersBottomSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.WifiTethering,
                                     contentDescription = null,
-                                    tint = if (turboWifiDirectEnabled) NeonEmerald else TextMuted,
+                                    tint = when {
+                                        turboWifiDirectConnected -> NeonEmerald
+                                        isAutoTurboScanning -> CyberCyan
+                                        else -> NeonEmerald.copy(alpha = 0.8f)
+                                    },
                                     modifier = Modifier.size(22.dp)
                                 )
                                 Column {
                                     Text(
                                         text = stringResource(R.string.turbo_wifi_direct_title),
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = if (turboWifiDirectEnabled) NeonEmerald else TextPrimary,
+                                        color = if (isAutoTurboScanning) CyberCyan else NeonEmerald,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = if (turboWifiDirectEnabled) {
-                                            turboWifiDirectStatus
-                                                ?: stringResource(R.string.turbo_wifi_direct_subtitle_searching)
-                                        } else {
-                                            stringResource(R.string.turbo_wifi_direct_subtitle_off)
-                                        },
+                                        text = statusSubtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (turboWifiDirectConnected) NeonEmerald else TextSecondary
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Switch(
-                                checked = turboWifiDirectEnabled,
-                                onCheckedChange = onToggleTurboWifiDirect,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = PitchBlack,
-                                    checkedTrackColor = NeonEmerald,
-                                    uncheckedThumbColor = TextSecondary,
-                                    uncheckedTrackColor = PitchSurfaceElevated
-                                ),
-                                modifier = Modifier.testTag("turbo_wifi_direct_switch")
-                            )
+                            Surface(
+                                color = when {
+                                    turboWifiDirectConnected -> NeonEmeraldContainer
+                                    isAutoTurboScanning -> CyberCyanContainer
+                                    else -> PitchSurfaceElevated
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        turboWifiDirectConnected -> NeonEmerald
+                                        isAutoTurboScanning -> CyberCyan
+                                        else -> NeonEmerald.copy(alpha = 0.6f)
+                                    }
+                                )
+                            ) {
+                                Text(
+                                    text = when {
+                                        isAutoTurboScanning -> stringResource(
+                                            R.string.auto_turbo_badge_active,
+                                            autoTurboSecondsRemaining.coerceAtLeast(1)
+                                        )
+                                        turboWifiDirectConnected -> stringResource(R.string.turbo_wifi_direct_connected_badge)
+                                        else -> stringResource(R.string.auto_turbo_badge_auto)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        isAutoTurboScanning -> CyberCyan
+                                        else -> NeonEmerald
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
                         }
 
-                        if (turboWifiDirectEnabled) {
-                            HorizontalDivider(color = PitchSurfaceBorder.copy(alpha = 0.7f))
-                            if (wifiDirectPeers.isEmpty()) {
+                        // Manual immediate 20-second long-range sweep trigger button
+                        Button(
+                            onClick = onSearchLongRangeNow,
+                            enabled = !isAutoTurboScanning,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyberCyan,
+                                contentColor = PitchBlack,
+                                disabledContainerColor = PitchSurfaceElevated,
+                                disabledContentColor = CyberCyan
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("search_long_range_now_button")
+                        ) {
+                            if (isAutoTurboScanning) {
+                                CircularProgressIndicator(
+                                    color = CyberCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = stringResource(R.string.turbo_wifi_direct_no_peers),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary
+                                    text = stringResource(
+                                        R.string.auto_turbo_searching_button,
+                                        autoTurboSecondsRemaining.coerceAtLeast(1)
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
                                 )
                             } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    wifiDirectPeers.forEach { directPeer ->
-                                        Surface(
-                                            color = PitchSurfaceElevated,
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (directPeer.isConnected) NeonEmerald else PitchSurfaceBorder
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
+                                Text(
+                                    text = stringResource(R.string.auto_turbo_search_now_button),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (isTurboActiveNow && wifiDirectPeers.isNotEmpty()) {
+                            HorizontalDivider(color = PitchSurfaceBorder.copy(alpha = 0.7f))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                wifiDirectPeers.forEach { directPeer ->
+                                    Surface(
+                                        color = PitchSurfaceElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (directPeer.isConnected) NeonEmerald else PitchSurfaceBorder
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = directPeer.deviceName,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        color = TextPrimary
-                                                    )
-                                                    Text(
-                                                        text = directPeer.deviceAddress,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = TextMuted
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                when {
-                                                    directPeer.isConnected -> {
-                                                        Surface(
-                                                            color = NeonEmeraldContainer,
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            border = BorderStroke(1.dp, NeonEmerald)
-                                                        ) {
-                                                            Text(
-                                                                text = stringResource(R.string.turbo_wifi_direct_connected_badge),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = NeonEmerald,
-                                                                fontWeight = FontWeight.Bold,
-                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    directPeer.isInvited -> {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = directPeer.deviceName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = TextPrimary
+                                                )
+                                                Text(
+                                                    text = directPeer.deviceAddress,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextMuted
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            when {
+                                                directPeer.isConnected -> {
+                                                    Surface(
+                                                        color = NeonEmeraldContainer,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        border = BorderStroke(1.dp, NeonEmerald)
+                                                    ) {
                                                         Text(
-                                                            text = stringResource(R.string.turbo_wifi_direct_invited_badge),
+                                                            text = stringResource(R.string.turbo_wifi_direct_connected_badge),
                                                             style = MaterialTheme.typography.labelSmall,
-                                                            color = TacticalAmber,
-                                                            fontWeight = FontWeight.SemiBold
+                                                            color = NeonEmerald,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                                         )
                                                     }
-                                                    else -> {
-                                                        Button(
-                                                            onClick = { onConnectWifiDirectPeer(directPeer.deviceAddress) },
-                                                            colors = ButtonDefaults.buttonColors(
-                                                                containerColor = CyberCyan,
-                                                                contentColor = PitchBlack
-                                                            ),
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            modifier = Modifier
-                                                                .height(48.dp)
-                                                                .testTag("wifi_direct_connect_${directPeer.deviceAddress}")
-                                                        ) {
-                                                            Text(
-                                                                text = stringResource(R.string.turbo_wifi_direct_connect_action),
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = FontWeight.Bold
-                                                            )
-                                                        }
+                                                }
+                                                directPeer.isInvited -> {
+                                                    Text(
+                                                        text = stringResource(R.string.turbo_wifi_direct_invited_badge),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TacticalAmber,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                else -> {
+                                                    Button(
+                                                        onClick = { onConnectWifiDirectPeer(directPeer.deviceAddress) },
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = CyberCyan,
+                                                            contentColor = PitchBlack
+                                                        ),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .height(48.dp)
+                                                            .testTag("wifi_direct_connect_${directPeer.deviceAddress}")
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.turbo_wifi_direct_connect_action),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
                                                     }
                                                 }
                                             }

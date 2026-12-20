@@ -89,12 +89,14 @@ class WifiDirectTransportManager(
     private var activeChannel: Int = 1
 
     @SuppressLint("MissingPermission")
-    fun enableTurboRange(nodeId: String, channel: Int): Boolean {
+    fun enableTurboRange(nodeId: String, channel: Int, silent: Boolean = false): Boolean {
         localNodeId = nodeId
         activeChannel = channel
 
         if (!hasWifiDirectPermission()) {
-            onStatusNotice("Activa permisos de Wi-Fi cercano y Ubicación para Turbo Alcance.")
+            if (!silent) {
+                onStatusNotice("Activa permisos de Wi-Fi cercano y Ubicación para Turbo Alcance.")
+            }
             return false
         }
 
@@ -105,13 +107,17 @@ class WifiDirectTransportManager(
 
         val mgr = appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
         if (mgr == null) {
-            onStatusNotice("Este dispositivo no soporta Wi-Fi Direct.")
+            if (!silent) {
+                onStatusNotice("Este dispositivo no soporta Wi-Fi Direct.")
+            }
             return false
         }
 
         val ch = mgr.initialize(appContext, Looper.getMainLooper(), null)
         if (ch == null) {
-            onStatusNotice("No se pudo inicializar el canal Wi-Fi Direct.")
+            if (!silent) {
+                onStatusNotice("No se pudo inicializar el canal Wi-Fi Direct.")
+            }
             return false
         }
 
@@ -125,6 +131,46 @@ class WifiDirectTransportManager(
         startDiscoveryRefreshLoop()
         startKeepAliveLoop()
         return true
+    }
+
+    /**
+     * Launches a battery-conscious Auto-Turbo Wi-Fi Direct discovery pulse (typically 20s).
+     * Initializes WifiP2pManager on demand and invokes discoverPeers() immediately.
+     */
+    fun startDiscoveryPulse(nodeId: String, channel: Int, silent: Boolean = true): Boolean {
+        return enableTurboRange(nodeId = nodeId, channel = channel, silent = silent)
+    }
+
+    /**
+     * Fires an additional WifiP2pManager.discoverPeers() pulse mid-burst when no group is formed yet.
+     */
+    fun triggerDiscoveryPulseNow() {
+        if (_isEnabled.value && !_isGroupConnected.value) {
+            triggerPeerDiscovery()
+        }
+    }
+
+    /**
+     * Ends a 20-second Auto-Turbo discovery pulse to conserve battery:
+     * always calls stopPeerDiscovery(), keeping the tunnel open only if an active Wi-Fi Direct
+     * group is carrying traffic and [keepIfGroupConnected] is true; otherwise tears down cleanly.
+     */
+    @SuppressLint("MissingPermission")
+    fun finishDiscoveryPulse(keepIfGroupConnected: Boolean = true) {
+        discoveryRefreshJob?.cancel()
+        discoveryRefreshJob = null
+
+        val mgr = wifiP2pManager
+        val ch = p2pChannel
+        if (mgr != null && ch != null) {
+            runCatching { mgr.stopPeerDiscovery(ch, null) }
+        }
+
+        if (keepIfGroupConnected && _isGroupConnected.value) {
+            _statusText.value = "📡 Túnel Wi-Fi Direct activo (ahorro de escaneo)"
+        } else {
+            disableTurboRange()
+        }
     }
 
     fun updateActiveChannel(nodeId: String, channel: Int) {

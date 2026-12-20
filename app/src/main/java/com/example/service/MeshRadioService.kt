@@ -161,7 +161,8 @@ class MeshRadioService : Service() {
             nearby = state.engineNearbyActive || true,
             lan = state.engineLanNsdActive,
             aware = state.engineWifiAwareActive,
-            turboDirect = state.turboWifiDirectEnabled
+            autoTurbo = state.isAutoTurboScanning,
+            turboDirect = state.turboWifiDirectConnected
         )
         val notification = RadioNotificationHelper.buildPersistentServiceNotification(
             context = this,
@@ -198,7 +199,8 @@ class MeshRadioService : Service() {
                             nearby = state.engineNearbyActive,
                             lan = state.engineLanNsdActive,
                             aware = state.engineWifiAwareActive,
-                            turboDirect = state.turboWifiDirectEnabled
+                            autoTurbo = state.isAutoTurboScanning,
+                            turboDirect = state.turboWifiDirectConnected
                         )
                     )
                 }
@@ -228,7 +230,8 @@ class MeshRadioService : Service() {
                 nearby = state.engineNearbyActive,
                 lan = state.engineLanNsdActive,
                 aware = state.engineWifiAwareActive,
-                turboDirect = state.turboWifiDirectEnabled
+                autoTurbo = state.isAutoTurboScanning,
+                turboDirect = state.turboWifiDirectConnected
             )
         )
         runCatching {
@@ -241,13 +244,15 @@ class MeshRadioService : Service() {
         nearby: Boolean,
         lan: Boolean,
         aware: Boolean,
+        autoTurbo: Boolean,
         turboDirect: Boolean
     ): String {
         val active = buildList {
             if (nearby) add("Mesh BT")
             if (lan) add("Wi-Fi LAN")
             if (aware) add("Wi-Fi Aware")
-            if (turboDirect) add("Wi-Fi Direct")
+            if (autoTurbo) add("Auto-Turbo")
+            else if (turboDirect) add("Wi-Fi Direct")
         }
         return active.joinToString(" • ")
     }

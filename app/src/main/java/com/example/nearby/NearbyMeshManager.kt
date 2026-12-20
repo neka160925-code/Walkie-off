@@ -167,15 +167,35 @@ class NearbyMeshManager(
     val wifiDirectStatusText: StateFlow<String?> = wifiDirectTransport.statusText
     val localIpAddress: StateFlow<String?> = lanNsdTransport.localIpAddress
 
+    private val _isAutoTurboScanning = MutableStateFlow(false)
+    val isAutoTurboScanning: StateFlow<Boolean> = _isAutoTurboScanning.asStateFlow()
+
+    private val _autoTurboSecondsRemaining = MutableStateFlow(0)
+    val autoTurboSecondsRemaining: StateFlow<Int> = _autoTurboSecondsRemaining.asStateFlow()
+
+    private val _autoTurboStatusText = MutableStateFlow<String?>(null)
+    val autoTurboStatusText: StateFlow<String?> = _autoTurboStatusText.asStateFlow()
+
     fun refreshLocalIpAddress(): String? = lanNsdTransport.refreshLocalIpAddress()
 
     suspend fun connectToManualIp(rawInput: String): ManualIpConnectResult =
         lanNsdTransport.connectToManualIp(rawInput)
 
+    /**
+     * Triggers an immediate 20-second long-range sweep (Strategy.P2P_STAR + WifiP2pManager.discoverPeers)
+     * manually on demand without waiting for the 60-second automatic staggered cycle.
+     */
+    fun triggerLongRangeSearchNow(): Boolean {
+        if (!_isRadioActive.value || localNodeId.isBlank()) return false
+        launchLongRangeBurst(isManual = true)
+        return true
+    }
+
     fun setTurboWifiDirectEnabled(enabled: Boolean): Boolean {
         return if (enabled) {
-            wifiDirectTransport.enableTurboRange(nodeId = localNodeId, channel = activeChannel)
+            triggerLongRangeSearchNow()
         } else {
+            cancelAutoTurboBurst(keepConnectedDirectTunnel = false)
             wifiDirectTransport.disableTurboRange()
             val removedAny = connectedMap.keys
                 .filter { it.startsWith("direct_") }
@@ -216,6 +236,15 @@ class NearbyMeshManager(
     private val completedFilePayloadIds = ConcurrentHashMap<Long, Boolean>()
 
     private var heartbeatJob: Job? = null
+    private var autoTurboMonitorJob: Job? = null
+    private var autoTurboBurstJob: Job? = null
+
+    @Volatile
+    private var currentNearbyStrategy: Strategy = Strategy.P2P_CLUSTER
+    @Volatile
+    private var manualBurstActive: Boolean = false
+    @Volatile
+    private var lastAutoTurboBurstStartMs: Long = 0L
 
     fun startRadio(nodeId: String, callsign: String, channel: Int) {
         stopRadio(disableTurboDirect = false)
@@ -223,18 +252,37 @@ class NearbyMeshManager(
         localNodeId = nodeId
         localCallsign = cleanCallsign
         activeChannel = channel
-
-        val serviceId = buildServiceId(channel)
-        val endpointName = encodeEndpointName(alias = cleanCallsign, deviceId = nodeId)
+        lastAutoTurboBurstStartMs = 0L
 
         _isRadioActive.value = true
+        startNearbyAdvertisingAndDiscovery(Strategy.P2P_CLUSTER)
+
+        // Start local Wi-Fi LAN (NsdManager + UDP + TCP 45455) and Wi-Fi Aware (NAN) engines
+        lanNsdTransport.start(nodeId = nodeId, channel = channel)
+        wifiAwareTransport.start(nodeId = nodeId, callsign = cleanCallsign, channel = channel)
+        if (wifiDirectTransport.isEnabled.value) {
+            wifiDirectTransport.updateActiveChannel(nodeId = nodeId, channel = channel)
+        }
+
+        startHeartbeatLoop()
+        startAutoTurboMonitorLoop()
+    }
+
+    private fun startNearbyAdvertisingAndDiscovery(strategy: Strategy) {
+        if (!_isRadioActive.value || localNodeId.isBlank()) return
+        currentNearbyStrategy = strategy
+        val serviceId = buildServiceId(activeChannel)
+        val endpointName = encodeEndpointName(alias = localCallsign, deviceId = localNodeId)
+
+        runCatching { connectionsClient.stopAdvertising() }
+        runCatching { connectionsClient.stopDiscovery() }
 
         val advertisingOptions = AdvertisingOptions.Builder()
-            .setStrategy(Strategy.P2P_CLUSTER)
+            .setStrategy(strategy)
             .build()
 
         val discoveryOptions = DiscoveryOptions.Builder()
-            .setStrategy(Strategy.P2P_CLUSTER)
+            .setStrategy(strategy)
             .build()
 
         connectionsClient.startAdvertising(
@@ -243,7 +291,7 @@ class NearbyMeshManager(
             connectionLifecycleCallback,
             advertisingOptions
         ).addOnFailureListener { e ->
-            Log.w(TAG, "startAdvertising falló: ${e.message}")
+            Log.w(TAG, "startAdvertising ($strategy) falló: ${e.message}")
         }
 
         connectionsClient.startDiscovery(
@@ -251,17 +299,163 @@ class NearbyMeshManager(
             endpointDiscoveryCallback,
             discoveryOptions
         ).addOnFailureListener { e ->
-            Log.w(TAG, "startDiscovery falló: ${e.message}")
+            Log.w(TAG, "startDiscovery ($strategy) falló: ${e.message}")
         }
+    }
 
-        // Start optional local Wi-Fi LAN (NsdManager) and Wi-Fi Aware (NAN) engines
-        lanNsdTransport.start(nodeId = nodeId, channel = channel)
-        wifiAwareTransport.start(nodeId = nodeId, callsign = cleanCallsign, channel = channel)
-        if (wifiDirectTransport.isEnabled.value) {
-            wifiDirectTransport.updateActiveChannel(nodeId = nodeId, channel = channel)
+    private fun startAutoTurboMonitorLoop() {
+        autoTurboMonitorJob?.cancel()
+        autoTurboMonitorJob = scope.launch {
+            var zeroPeersSinceMs: Long? = null
+            while (isActive && _isRadioActive.value) {
+                delay(1_000L)
+                val now = System.currentTimeMillis()
+                val currentPeers = _peers.value
+
+                if (currentPeers.isEmpty()) {
+                    if (zeroPeersSinceMs == null) {
+                        zeroPeersSinceMs = now
+                    }
+                } else {
+                    zeroPeersSinceMs = null
+                }
+
+                val hasWeakLatencyPeer = currentPeers.any { it.rttMs > AUTO_TURBO_WEAK_RTT_MS }
+                val hasStrongLink = currentPeers.isNotEmpty() &&
+                    !hasWeakLatencyPeer &&
+                    currentPeers.all { it.signalBars >= 3 }
+                val hasStrongNonDirectLink = currentPeers.any {
+                    it.linkEngine != PeerLinkEngine.WIFI_DIRECT &&
+                        it.signalBars >= 3 &&
+                        it.rttMs <= AUTO_TURBO_WEAK_RTT_MS
+                }
+
+                val noPeersElapsedMs = zeroPeersSinceMs?.let { now - it } ?: 0L
+                val needsLongRange = (currentPeers.isEmpty() && noPeersElapsedMs >= AUTO_TURBO_ZERO_PEERS_TRIGGER_MS) ||
+                    hasWeakLatencyPeer
+
+                if (hasStrongLink) {
+                    if (_isAutoTurboScanning.value && !manualBurstActive) {
+                        cancelAutoTurboBurst(keepConnectedDirectTunnel = !hasStrongNonDirectLink)
+                    } else if (hasStrongNonDirectLink && wifiDirectTransport.isEnabled.value && !manualBurstActive) {
+                        // Strong LAN / Mesh BT link restored — turn off Wi-Fi Direct to save battery
+                        wifiDirectTransport.disableTurboRange()
+                    }
+                    if (!_isAutoTurboScanning.value) {
+                        _autoTurboStatusText.value = "Enlace fuerte · Auto-Turbo en ahorro de batería"
+                    }
+                } else if (needsLongRange && !_isAutoTurboScanning.value) {
+                    val sinceLastBurstMs = if (lastAutoTurboBurstStartMs == 0L) {
+                        AUTO_TURBO_CYCLE_INTERVAL_MS
+                    } else {
+                        now - lastAutoTurboBurstStartMs
+                    }
+                    if (sinceLastBurstMs >= AUTO_TURBO_CYCLE_INTERVAL_MS) {
+                        launchLongRangeBurst(isManual = false)
+                    } else {
+                        val nextInSec = ((AUTO_TURBO_CYCLE_INTERVAL_MS - sinceLastBurstMs) / 1_000L)
+                            .coerceAtLeast(1L)
+                        _autoTurboStatusText.value = if (hasWeakLatencyPeer) {
+                            "Señal débil (>300 ms) · próximo Auto-Turbo en ${nextInSec}s"
+                        } else {
+                            "Auto-Turbo en espera · próximo barrido en ${nextInSec}s"
+                        }
+                    }
+                } else if (!_isAutoTurboScanning.value) {
+                    if (currentPeers.isEmpty()) {
+                        val triggerInSec = ((AUTO_TURBO_ZERO_PEERS_TRIGGER_MS - noPeersElapsedMs) / 1_000L)
+                            .coerceAtLeast(1L)
+                        _autoTurboStatusText.value = "Sin nodos · Auto-Turbo automático en ${triggerInSec}s"
+                    } else {
+                        _autoTurboStatusText.value = "Auto-Turbo en vigilancia (se activa si cae la señal >300 ms)"
+                    }
+                }
+            }
         }
+    }
 
-        startHeartbeatLoop()
+    private fun launchLongRangeBurst(isManual: Boolean) {
+        if (!_isRadioActive.value || localNodeId.isBlank()) return
+        autoTurboBurstJob?.cancel()
+        manualBurstActive = isManual
+        lastAutoTurboBurstStartMs = System.currentTimeMillis()
+
+        autoTurboBurstJob = scope.launch {
+            val totalSeconds = (AUTO_TURBO_BURST_DURATION_MS / 1_000L).toInt()
+            _isAutoTurboScanning.value = true
+            _autoTurboSecondsRemaining.value = totalSeconds
+            _autoTurboStatusText.value = "📡 Auto-Turbo activo (${totalSeconds}s) · P2P Star + Wi-Fi Direct"
+
+            try {
+                // 1. Escalate Nearby Connections discovery/advertising to Strategy.P2P_STAR (long-range Wi-Fi star)
+                startNearbyAdvertisingAndDiscovery(Strategy.P2P_STAR)
+
+                // 2. Pulse WifiP2pManager.discoverPeers() simultaneously for 150m direct link
+                wifiDirectTransport.startDiscoveryPulse(
+                    nodeId = localNodeId,
+                    channel = activeChannel,
+                    silent = !isManual
+                )
+
+                for (secLeft in totalSeconds downTo 1) {
+                    if (!isActive || !_isRadioActive.value) break
+                    _autoTurboSecondsRemaining.value = secLeft
+                    _autoTurboStatusText.value = if (isManual) {
+                        "📡 Buscando Largo Alcance (${secLeft}s) · P2P Star + Wi-Fi Direct"
+                    } else {
+                        "📡 Auto-Turbo activo (${secLeft}s) · P2P Star + Wi-Fi Direct"
+                    }
+
+                    // Mid-burst refresh pulse for Wi-Fi Direct peer discovery
+                    if (secLeft == totalSeconds / 2) {
+                        wifiDirectTransport.triggerDiscoveryPulseNow()
+                    }
+
+                    // If automatic burst restores a strong link early, stop scanning immediately to save battery
+                    if (!isManual) {
+                        val peersNow = _peers.value
+                        val restoredStrong = peersNow.isNotEmpty() &&
+                            peersNow.all { it.signalBars >= 3 && it.rttMs <= AUTO_TURBO_WEAK_RTT_MS }
+                        if (restoredStrong) {
+                            break
+                        }
+                    }
+                    delay(1_000L)
+                }
+            } finally {
+                _isAutoTurboScanning.value = false
+                _autoTurboSecondsRemaining.value = 0
+                manualBurstActive = false
+
+                if (_isRadioActive.value) {
+                    // Restore standard battery-friendly P2P_CLUSTER strategy after the 20s long-range sweep
+                    if (currentNearbyStrategy != Strategy.P2P_CLUSTER) {
+                        startNearbyAdvertisingAndDiscovery(Strategy.P2P_CLUSTER)
+                    }
+                    val peersNow = _peers.value
+                    val hasStrongNonDirect = peersNow.any {
+                        it.linkEngine != PeerLinkEngine.WIFI_DIRECT &&
+                            it.signalBars >= 3 &&
+                            it.rttMs <= AUTO_TURBO_WEAK_RTT_MS
+                    }
+                    // Stop Wi-Fi Direct peer discovery (keep active P2P tunnel only if it is our working link)
+                    wifiDirectTransport.finishDiscoveryPulse(keepIfGroupConnected = !hasStrongNonDirect)
+                }
+            }
+        }
+    }
+
+    private fun cancelAutoTurboBurst(keepConnectedDirectTunnel: Boolean) {
+        autoTurboBurstJob?.cancel()
+        autoTurboBurstJob = null
+        manualBurstActive = false
+        _isAutoTurboScanning.value = false
+        _autoTurboSecondsRemaining.value = 0
+
+        if (_isRadioActive.value && currentNearbyStrategy != Strategy.P2P_CLUSTER) {
+            startNearbyAdvertisingAndDiscovery(Strategy.P2P_CLUSTER)
+        }
+        wifiDirectTransport.finishDiscoveryPulse(keepIfGroupConnected = keepConnectedDirectTunnel)
     }
 
     fun updateCallsign(newCallsign: String) {
@@ -278,7 +472,7 @@ class NearbyMeshManager(
             val serviceId = buildServiceId(activeChannel)
             val endpointName = encodeEndpointName(alias = cleanCallsign, deviceId = localNodeId)
             val advertisingOptions = AdvertisingOptions.Builder()
-                .setStrategy(Strategy.P2P_CLUSTER)
+                .setStrategy(currentNearbyStrategy)
                 .build()
             runCatching { connectionsClient.stopAdvertising() }
             runCatching {
@@ -387,6 +581,15 @@ class NearbyMeshManager(
     fun stopRadio(disableTurboDirect: Boolean = true) {
         heartbeatJob?.cancel()
         heartbeatJob = null
+        autoTurboMonitorJob?.cancel()
+        autoTurboMonitorJob = null
+        autoTurboBurstJob?.cancel()
+        autoTurboBurstJob = null
+        manualBurstActive = false
+        currentNearbyStrategy = Strategy.P2P_CLUSTER
+        _isAutoTurboScanning.value = false
+        _autoTurboSecondsRemaining.value = 0
+        _autoTurboStatusText.value = null
         retryJobs.values.forEach { it.cancel() }
         retryJobs.clear()
         lanNsdTransport.stop()
@@ -2027,6 +2230,11 @@ class NearbyMeshManager(
         private const val CONNECTION_RETRY_DELAY_MS = 3_000L
         private const val PASSIVE_FALLBACK_DELAY_MS = 6_000L
         private const val MAX_CONNECT_RETRIES = 3
+
+        private const val AUTO_TURBO_ZERO_PEERS_TRIGGER_MS = 6_000L
+        private const val AUTO_TURBO_WEAK_RTT_MS = 300L
+        private const val AUTO_TURBO_BURST_DURATION_MS = 20_000L
+        private const val AUTO_TURBO_CYCLE_INTERVAL_MS = 60_000L
 
         private const val INLINE_VOICE_MAX_BYTES = 60 * 1024
         private const val NEARBY_SAFE_BYTES_PAYLOAD_LIMIT = 30_000

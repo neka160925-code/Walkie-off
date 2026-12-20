@@ -209,17 +209,22 @@
     <string name="manual_ip_self_notice">Esa es la IP de este mismo teléfono.</string>
     <string name="manual_ip_unreachable_notice">No se encontró VoxMesh en %1$s:%2$d. Verifica la red y la IP.</string>
 
-    <!-- Turbo Alcance (Wi-Fi Direct 150m) -->
-    <string name="turbo_wifi_direct_title">📡 Turbo Alcance (Wi-Fi Direct 150m)</string>
-    <string name="turbo_wifi_direct_subtitle_off">Apagado para ahorrar batería. Enlace directo hasta 150m sin router.</string>
-    <string name="turbo_wifi_direct_subtitle_searching">Buscando radios Wi-Fi Direct cercanos (hasta 150m)…</string>
+    <!-- Auto-Turbo Alcance (Largo Alcance Automático P2P Star + Wi-Fi Direct 150m) -->
+    <string name="turbo_wifi_direct_title">📡 Auto-Turbo (Largo Alcance 150m)</string>
+    <string name="turbo_wifi_direct_subtitle_off">100% automático: activa ráfagas de 20s cada min si hay 0 nodos o señal &gt;300 ms.</string>
+    <string name="turbo_wifi_direct_subtitle_searching">Buscando radios en largo alcance (P2P Star + Wi-Fi Direct)…</string>
     <string name="turbo_wifi_direct_connect_action">Conectar</string>
     <string name="turbo_wifi_direct_connected_badge">Enlazado</string>
     <string name="turbo_wifi_direct_invited_badge">Invitado…</string>
-    <string name="turbo_wifi_direct_no_peers">Activa Turbo Alcance en el otro teléfono para verlo aquí.</string>
-    <string name="turbo_wifi_direct_enabled_notice">📡 Turbo Alcance (Wi-Fi Direct 150m) activado</string>
+    <string name="turbo_wifi_direct_no_peers">Buscando automáticamente otros teléfonos sin necesidad de activar nada manual…</string>
+    <string name="turbo_wifi_direct_enabled_notice">📡 Auto-Turbo (Largo Alcance 150m) activado</string>
     <string name="turbo_wifi_direct_disabled_notice">Turbo Alcance apagado (antena Wi-Fi liberada)</string>
-    <string name="turbo_wifi_direct_perms_notice">Concede permisos de Wi-Fi cercano y Ubicación para activar Turbo Alcance.</string>
+    <string name="turbo_wifi_direct_perms_notice">Concede permisos de Wi-Fi cercano y Ubicación para el barrido de largo alcance.</string>
+    <string name="auto_turbo_badge_auto">AUTO</string>
+    <string name="auto_turbo_badge_active">📡 %1$ds</string>
+    <string name="auto_turbo_search_now_button">📡 Buscar Largo Alcance Ahora</string>
+    <string name="auto_turbo_searching_button">📡 Buscando Largo Alcance… (%1$ds)</string>
+    <string name="auto_turbo_manual_started_notice">📡 Barrido de Largo Alcance iniciado (20s · P2P Star + Wi-Fi Direct)</string>
 
     <!-- Cola Offline (Store & Forward), Fotos Ligeras y Audios Temporales -->
     <string name="delivery_status_pending">🕒 Pendiente</string>

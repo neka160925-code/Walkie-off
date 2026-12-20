@@ -274,6 +274,24 @@ class RadioRuntimeController private constructor(private val appContext: Context
         }
 
         scope.launch {
+            meshManager.isAutoTurboScanning.collect { scanning ->
+                _uiState.update { it.copy(isAutoTurboScanning = scanning) }
+            }
+        }
+
+        scope.launch {
+            meshManager.autoTurboSecondsRemaining.collect { seconds ->
+                _uiState.update { it.copy(autoTurboSecondsRemaining = seconds) }
+            }
+        }
+
+        scope.launch {
+            meshManager.autoTurboStatusText.collect { statusText ->
+                _uiState.update { it.copy(autoTurboStatusText = statusText) }
+            }
+        }
+
+        scope.launch {
             audioEngine.waveformSamples.collect { samples ->
                 _uiState.update { it.copy(waveformSamples = samples) }
             }
@@ -473,6 +491,9 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 turboWifiDirectEnabled = false,
                 turboWifiDirectConnected = false,
                 turboWifiDirectStatus = null,
+                isAutoTurboScanning = false,
+                autoTurboSecondsRemaining = 0,
+                autoTurboStatusText = null,
                 wifiDirectPeers = emptyList(),
                 connectedPeers = emptyList(),
                 connectionStatus = ConnectionStatus.OFFLINE
@@ -553,20 +574,24 @@ class RadioRuntimeController private constructor(private val appContext: Context
         _uiState.update { it.copy(localIpAddress = ip) }
     }
 
+    fun triggerLongRangeSearchNow() {
+        if (!PermissionHelper.hasCoreRadioPermissions(appContext)) {
+            showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_perms_notice))
+            return
+        }
+        if (!_uiState.value.isServiceRunning) {
+            MeshRadioService.start(appContext)
+        }
+        ensureMeshEnginesRunning(forceRestart = false)
+        val started = meshManager.triggerLongRangeSearchNow()
+        if (started) {
+            showTransientNotice(appContext.getString(R.string.auto_turbo_manual_started_notice))
+        }
+    }
+
     fun setTurboWifiDirectEnabled(enabled: Boolean) {
         if (enabled) {
-            if (!PermissionHelper.hasCoreRadioPermissions(appContext)) {
-                showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_perms_notice))
-                return
-            }
-            if (!_uiState.value.isServiceRunning) {
-                MeshRadioService.start(appContext)
-            }
-            ensureMeshEnginesRunning(forceRestart = false)
-            val started = meshManager.setTurboWifiDirectEnabled(true)
-            if (started) {
-                showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_enabled_notice))
-            }
+            triggerLongRangeSearchNow()
         } else {
             meshManager.setTurboWifiDirectEnabled(false)
             showTransientNotice(appContext.getString(R.string.turbo_wifi_direct_disabled_notice))
