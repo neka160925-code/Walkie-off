@@ -2,7 +2,6 @@ package com.example.audio
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
@@ -12,6 +11,7 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -32,26 +32,34 @@ data class RecordingResult(
     val durationMs: Long
 )
 
+private data class QueuedVoiceClip(
+    val messageId: String,
+    val senderName: String,
+    val filePath: String,
+    val onStarted: (String) -> Unit,
+    val onCompleted: () -> Unit,
+    val onFinished: () -> Unit
+)
+
 class RadioAudioEngine(
     private val context: Context,
     private val voiceClipsDir: File,
     private val onExternalAudioInterrupt: () -> Unit = {}
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val speakerHelper = SpeakerphoneAudioHelper(audioManager)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var mediaRecorder: MediaRecorder? = null
     private var mediaPlayer: MediaPlayer? = null
     private var toneGenerator: ToneGenerator? = null
+    private var playbackWakeLock: PowerManager.WakeLock? = null
 
     private var activeFocusRequest: AudioFocusRequest? = null
     @Volatile
     private var hasAudioFocus: Boolean = false
-    @Volatile
-    private var ownAudioModeModified: Boolean = false
-    @Volatile
-    private var ownCommunicationDeviceSet: Boolean = false
     @Volatile
     private var externalVoipPlaybackActive: Boolean = false
     @Volatile
@@ -63,6 +71,10 @@ class RadioAudioEngine(
     private var amplitudeJob: Job? = null
     private var playbackProgressJob: Job? = null
     private var beaconSirenJob: Job? = null
+    private var queueAdvanceJob: Job? = null
+
+    private val autoPlayQueue = ArrayDeque<QueuedVoiceClip>()
+    private var activeAutoPlayFinishedCallback: (() -> Unit)? = null
 
     private var useSpeakerphone: Boolean = true
     private var volumeLevel: Float = 0.85f
@@ -110,14 +122,11 @@ class RadioAudioEngine(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val playbackCb = object : AudioManager.AudioPlaybackCallback() {
                 override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
-                    val ownMediaPlaying = mediaPlayer != null && ownAudioModeModified
                     val hasExternalCallPlayback = configs.any { config ->
                         val usage = config.audioAttributes.usage
-                        val isCallUsage = usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                        usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
                             usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING ||
                             usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE
-                        // Exclude our own earpiece MediaPlayer if we are the only voice communication stream
-                        isCallUsage && !(ownMediaPlaying && usage == AudioAttributes.USAGE_VOICE_COMMUNICATION && configs.size == 1)
                     }
                     externalVoipPlaybackActive = hasExternalCallPlayback
                     if (hasExternalCallPlayback) {
@@ -137,11 +146,12 @@ class RadioAudioEngine(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val modeListener = AudioManager.OnModeChangedListener { newMode ->
-                val isExternalCallMode = isSystemCallMode(newMode) && !ownAudioModeModified
                 val isHardCellularCall = newMode == AudioManager.MODE_IN_CALL ||
                     newMode == AudioManager.MODE_RINGTONE ||
                     newMode == AudioManager.MODE_CALL_SCREENING
-                if (isExternalCallMode || isHardCellularCall) {
+                val isExternalCommMode = newMode == AudioManager.MODE_IN_COMMUNICATION &&
+                    !speakerHelper.hasActiveForcedRouting()
+                if (isExternalCommMode || isHardCellularCall) {
                     handleSystemCallOrFocusLoss()
                 } else {
                     refreshExternalCallState()
@@ -161,7 +171,8 @@ class RadioAudioEngine(
         val hardCallMode = currentMode == AudioManager.MODE_IN_CALL ||
             currentMode == AudioManager.MODE_RINGTONE ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && currentMode == AudioManager.MODE_CALL_SCREENING)
-        val externalCommMode = currentMode == AudioManager.MODE_IN_COMMUNICATION && !ownAudioModeModified
+        val externalCommMode = currentMode == AudioManager.MODE_IN_COMMUNICATION &&
+            !speakerHelper.hasActiveForcedRouting()
         val active = hardCallMode || externalCommMode || externalVoipPlaybackActive || audioFocusLostToExternal
         _isPausedForExternalCall.value = active
         return active
@@ -169,7 +180,7 @@ class RadioAudioEngine(
 
     private fun refreshExternalCallState() {
         val currentMode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
-        val inExternalMode = isSystemCallMode(currentMode) && !ownAudioModeModified
+        val inExternalMode = isSystemCallMode(currentMode) && !speakerHelper.hasActiveForcedRouting()
         if (!inExternalMode && !externalVoipPlaybackActive) {
             audioFocusLostToExternal = false
         }
@@ -185,20 +196,18 @@ class RadioAudioEngine(
 
     private fun handleSystemCallOrFocusLoss() {
         _isPausedForExternalCall.value = true
-        val hadActiveRadioAudio = mediaRecorder != null || mediaPlayer != null || beaconSirenJob != null
+        val hadActiveRadioAudio = mediaRecorder != null || mediaPlayer != null ||
+            beaconSirenJob != null || autoPlayQueue.isNotEmpty()
 
-        // Immediately release microphone, playback, sirens, tone generator, and audio focus
+        // Immediately release microphone, queued playback, wake lock, sirens, tone generator, and audio focus
         // without overwriting the active phone/WhatsApp call's AudioManager.mode.
+        clearAutoPlayQueue()
         abortRecording(skipRestoreAudioMode = true)
         stopBeaconSiren()
-        stopPlayback(skipRestoreAudioMode = true)
+        stopPlayback(skipRestoreAudioMode = true, clearQueue = true)
         releaseToneGenerator()
         abandonAudioFocus()
-
-        if (ownCommunicationDeviceSet) {
-            clearCommunicationDeviceOnly()
-        }
-        ownAudioModeModified = false
+        speakerHelper.releaseSpeakerphoneRouting(preserveExternalCallMode = true)
 
         if (hadActiveRadioAudio) {
             mainHandler.post { onExternalAudioInterrupt() }
@@ -206,12 +215,11 @@ class RadioAudioEngine(
     }
 
     fun updateAudioOutput(speakerphone: Boolean, volume: Float) {
-        useSpeakerphone = speakerphone
+        // Voice notes & PTT always route through the external speakerphone per design
+        useSpeakerphone = true
         volumeLevel = volume.coerceIn(0f, 1f)
-        // Only apply audio routing while actively playing a radio voice clip.
-        // Never touch AudioManager.mode or communication device while idle!
         if (mediaPlayer != null && !isExternalCallOrVoipActive()) {
-            applyAudioRoutingForPlayback()
+            speakerHelper.forceSpeakerphoneForPlayback { isExternalCallOrVoipActive() }
             runCatching {
                 mediaPlayer?.setVolume(volumeLevel, volumeLevel)
             }
@@ -288,7 +296,7 @@ class RadioAudioEngine(
             return false
         }
 
-        stopPlayback()
+        stopPlayback(clearQueue = true)
         releaseRecorderSafely()
         if (!voiceClipsDir.exists()) voiceClipsDir.mkdirs()
 
@@ -418,6 +426,105 @@ class RadioAudioEngine(
         }
     }
 
+    /**
+     * Enqueues an incoming voice note for sequential background/foreground auto-playback
+     * so consecutive clips play one after another without cutting or overlapping.
+     */
+    fun enqueueAutoPlayVoiceClip(
+        messageId: String,
+        senderName: String,
+        filePath: String,
+        onStarted: (String) -> Unit = {},
+        onCompleted: () -> Unit = {},
+        onFinished: () -> Unit = {}
+    ) {
+        scope.launch {
+            val file = File(filePath)
+            if (!file.exists()) {
+                onFinished()
+                return@launch
+            }
+            if (isExternalCallOrVoipActive()) {
+                Log.i(TAG, "Auto-escucha omitida: llamada telefónica o VoIP en curso")
+                onFinished()
+                return@launch
+            }
+            // Deduplicate if already playing or queued
+            if (_playingMessageId.value == messageId || autoPlayQueue.any { it.messageId == messageId }) {
+                return@launch
+            }
+
+            val item = QueuedVoiceClip(
+                messageId = messageId,
+                senderName = senderName,
+                filePath = filePath,
+                onStarted = onStarted,
+                onCompleted = onCompleted,
+                onFinished = onFinished
+            )
+            autoPlayQueue.addLast(item)
+
+            // Start draining immediately if idle and no pending transition gap is scheduled
+            if (mediaPlayer == null && queueAdvanceJob == null) {
+                playNextQueuedClip()
+            }
+        }
+    }
+
+    fun clearAutoPlayQueue() {
+        queueAdvanceJob?.cancel()
+        queueAdvanceJob = null
+        while (autoPlayQueue.isNotEmpty()) {
+            val dropped = autoPlayQueue.removeFirst()
+            runCatching { dropped.onFinished() }
+        }
+    }
+
+    private fun playNextQueuedClip() {
+        queueAdvanceJob?.cancel()
+        queueAdvanceJob = null
+
+        if (isExternalCallOrVoipActive()) {
+            clearAutoPlayQueue()
+            return
+        }
+
+        val next = autoPlayQueue.removeFirstOrNull() ?: return
+        val file = File(next.filePath)
+        if (!file.exists()) {
+            next.onFinished()
+            scheduleNextQueuedClip()
+            return
+        }
+
+        next.onStarted(next.senderName)
+        activeAutoPlayFinishedCallback = next.onFinished
+        startMediaPlayerInternal(
+            messageId = next.messageId,
+            file = file,
+            isAutoPlay = true,
+            onCompleted = next.onCompleted,
+            onFinished = {
+                activeAutoPlayFinishedCallback = null
+                next.onFinished()
+                if (autoPlayQueue.isNotEmpty() && !isExternalCallOrVoipActive()) {
+                    scheduleNextQueuedClip()
+                }
+            }
+        )
+    }
+
+    private fun scheduleNextQueuedClip() {
+        queueAdvanceJob?.cancel()
+        queueAdvanceJob = scope.launch {
+            delay(AUTO_PLAY_QUEUE_GAP_MS)
+            queueAdvanceJob = null
+            if (mediaPlayer == null && autoPlayQueue.isNotEmpty()) {
+                playNextQueuedClip()
+            }
+        }
+    }
+
     fun playVoiceClip(
         messageId: String,
         filePath: String,
@@ -432,33 +539,49 @@ class RadioAudioEngine(
         }
 
         if (_playingMessageId.value == messageId) {
-            stopPlayback()
+            stopPlayback(clearQueue = !isAutoPlay)
             onFinished()
             return
         }
 
-        // Automatically pause incoming radio playback whenever a phone/WhatsApp call is active
+        // Automatically pause radio playback whenever a phone/WhatsApp call is active
         if (isExternalCallOrVoipActive()) {
             Log.i(TAG, "Reproducción omitida (autoPlay=$isAutoPlay): llamada telefónica o VoIP en curso")
             onFinished()
             return
         }
 
-        stopPlayback()
+        // Manual Play interrupts current clip and clears pending background auto-play queue
+        stopPlayback(clearQueue = !isAutoPlay)
+        startMediaPlayerInternal(
+            messageId = messageId,
+            file = file,
+            isAutoPlay = isAutoPlay,
+            onCompleted = onCompleted,
+            onFinished = onFinished
+        )
+    }
 
-        val playbackUsage = if (useSpeakerphone) {
-            AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT
-        } else {
-            AudioAttributes.USAGE_VOICE_COMMUNICATION
-        }
+    private fun startMediaPlayerInternal(
+        messageId: String,
+        file: File,
+        isAutoPlay: Boolean,
+        onCompleted: () -> Unit,
+        onFinished: () -> Unit
+    ) {
+        val mediaAttributes = speakerHelper.buildSpeakerMediaAttributes()
         val focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-        if (!requestAudioFocus(focusGain, playbackUsage)) {
+        if (!requestAudioFocus(focusGain, mediaAttributes)) {
             Log.w(TAG, "Foco de audio denegado para reproducción PTT")
             onFinished()
             return
         }
 
-        applyAudioRoutingForPlayback()
+        // Acquire temporary PARTIAL_WAKE_LOCK solely for the duration of this voice playback
+        acquirePlaybackWakeLock()
+
+        // Force external built-in speakerphone before playback (Android 12+ setCommunicationDevice / <12 isSpeakerphoneOn)
+        speakerHelper.forceSpeakerphoneForPlayback { isExternalCallOrVoipActive() }
 
         if (isAutoPlay) {
             playRogerBeep()
@@ -466,16 +589,11 @@ class RadioAudioEngine(
 
         runCatching {
             val player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(playbackUsage)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
+                setAudioAttributes(mediaAttributes)
                 setDataSource(file.absolutePath)
                 setVolume(volumeLevel, volumeLevel)
                 setOnCompletionListener {
-                    stopPlayback()
+                    stopPlayback(clearQueue = false)
                     if (isAutoPlay) {
                         playRogerBeep()
                     }
@@ -483,7 +601,7 @@ class RadioAudioEngine(
                     onFinished()
                 }
                 setOnErrorListener { _, _, _ ->
-                    stopPlayback()
+                    stopPlayback(clearQueue = false)
                     onFinished()
                     true
                 }
@@ -496,12 +614,15 @@ class RadioAudioEngine(
             startPlaybackProgressPolling(player)
         }.onFailure { e ->
             Log.e(TAG, "Error reproduciendo clip de voz: ${e.message}")
-            stopPlayback()
+            stopPlayback(clearQueue = false)
             onFinished()
         }
     }
 
-    fun stopPlayback(skipRestoreAudioMode: Boolean = false) {
+    fun stopPlayback(skipRestoreAudioMode: Boolean = false, clearQueue: Boolean = true) {
+        if (clearQueue) {
+            clearAutoPlayQueue()
+        }
         playbackProgressJob?.cancel()
         playbackProgressJob = null
         val player = mediaPlayer
@@ -524,10 +645,45 @@ class RadioAudioEngine(
             _playingMessageId.value = null
             _playbackProgress.value = 0f
             resetWaveform()
+            releasePlaybackWakeLock()
             abandonAudioFocus()
-            if (!skipRestoreAudioMode) {
-                restoreAudioModeSafely()
+            speakerHelper.releaseSpeakerphoneRouting(preserveExternalCallMode = skipRestoreAudioMode)
+            if (clearQueue) {
+                activeAutoPlayFinishedCallback?.let { cb ->
+                    activeAutoPlayFinishedCallback = null
+                    runCatching { cb() }
+                }
             }
+        }
+    }
+
+    private fun acquirePlaybackWakeLock() {
+        runCatching {
+            val pm = powerManager ?: return
+            val lock = playbackWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "${context.packageName}:VoicePlaybackWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+            }
+            playbackWakeLock = lock
+            if (!lock.isHeld) {
+                lock.acquire(PLAYBACK_WAKELOCK_TIMEOUT_MS)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "No se pudo adquirir PARTIAL_WAKE_LOCK para audio: ${e.message}")
+        }
+    }
+
+    private fun releasePlaybackWakeLock() {
+        runCatching {
+            playbackWakeLock?.let { lock ->
+                if (lock.isHeld) {
+                    lock.release()
+                }
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Error liberando PARTIAL_WAKE_LOCK de audio: ${e.message}")
         }
     }
 
@@ -550,14 +706,10 @@ class RadioAudioEngine(
 
     private fun requestAudioFocus(
         focusGain: Int,
-        usage: Int = AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT
+        attributes: AudioAttributes = speakerHelper.buildSpeakerMediaAttributes()
     ): Boolean {
         return runCatching {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attributes = AudioAttributes.Builder()
-                    .setUsage(usage)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
                 val request = AudioFocusRequest.Builder(focusGain)
                     .setAudioAttributes(attributes)
                     .setAcceptsDelayedFocusGain(false)
@@ -642,85 +794,12 @@ class RadioAudioEngine(
         }
     }
 
-    private fun applyAudioRoutingForPlayback() {
-        if (isExternalCallOrVoipActive()) return
-        runCatching {
-            if (useSpeakerphone) {
-                // Keep MODE_NORMAL for standard speaker playback so communication routing stays free
-                if (ownCommunicationDeviceSet) {
-                    clearCommunicationDeviceOnly()
-                }
-                if (ownAudioModeModified) {
-                    audioManager.mode = AudioManager.MODE_NORMAL
-                    ownAudioModeModified = false
-                }
-            } else {
-                // Earpiece/headset routing only while actively playing a voice clip
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                ownAudioModeModified = true
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val headsetOrEarpiece = audioManager.availableCommunicationDevices
-                        .firstOrNull {
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                        }
-                    if (headsetOrEarpiece != null) {
-                        audioManager.setCommunicationDevice(headsetOrEarpiece)
-                        ownCommunicationDeviceSet = true
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    audioManager.isSpeakerphoneOn = false
-                    ownCommunicationDeviceSet = true
-                }
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "No se pudo cambiar ruta de audio: ${e.message}")
-        }
-    }
-
     private fun ensureIdleNormalAudioMode() {
-        if (ownCommunicationDeviceSet) {
-            clearCommunicationDeviceOnly()
-        }
-        if (ownAudioModeModified) {
-            runCatching { audioManager.mode = AudioManager.MODE_NORMAL }
-            ownAudioModeModified = false
-        }
-    }
-
-    private fun clearCommunicationDeviceOnly() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice()
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
-            }
-        }
-        ownCommunicationDeviceSet = false
+        speakerHelper.releaseSpeakerphoneRouting(preserveExternalCallMode = false)
     }
 
     private fun restoreAudioModeSafely() {
-        // Never overwrite AudioManager.mode if another app (Phone / WhatsApp) is currently in a call
-        val currentMode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
-        val externalHardCall = currentMode == AudioManager.MODE_IN_CALL ||
-            currentMode == AudioManager.MODE_RINGTONE ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && currentMode == AudioManager.MODE_CALL_SCREENING)
-
-        if (ownCommunicationDeviceSet) {
-            clearCommunicationDeviceOnly()
-        }
-
-        if (!externalHardCall && !externalVoipPlaybackActive && (ownAudioModeModified || currentMode == AudioManager.MODE_NORMAL)) {
-            runCatching {
-                audioManager.mode = AudioManager.MODE_NORMAL
-            }
-        }
-        ownAudioModeModified = false
+        speakerHelper.releaseSpeakerphoneRouting(preserveExternalCallMode = false)
     }
 
     private fun releaseRecorderSafely() {
@@ -755,9 +834,12 @@ class RadioAudioEngine(
         }
         amplitudeJob?.cancel()
         playbackProgressJob?.cancel()
+        queueAdvanceJob?.cancel()
+        clearAutoPlayQueue()
         stopBeaconSiren()
         abortRecording()
-        stopPlayback()
+        stopPlayback(clearQueue = true)
+        releasePlaybackWakeLock()
         releaseToneGenerator()
         abandonAudioFocus()
         restoreAudioModeSafely()
@@ -768,5 +850,7 @@ class RadioAudioEngine(
         private const val WAVEFORM_BARS = 28
         private const val IDLE_LEVEL = 0.08f
         private const val MIN_RECORDING_MS = 450L
+        private const val AUTO_PLAY_QUEUE_GAP_MS = 180L
+        private const val PLAYBACK_WAKELOCK_TIMEOUT_MS = 120_000L
     }
 }

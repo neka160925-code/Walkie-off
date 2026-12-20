@@ -245,4 +245,22 @@
     <string name="cd_close_photo_zoom">Cerrar foto ampliada</string>
     <string name="voice_expires_in">⏳ Expira en %1$s</string>
     <string name="voice_ephemeral_unheard">⏳ Audio temporal · se borra 10 min tras escuchar</string>
+
+    <!-- Auto-escucha en segundo plano, Altavoz y Respuesta Rápida desde Notificaciones -->
+    <string name="auto_listen_on">Auto-escucha: ON</string>
+    <string name="auto_listen_off">Auto-escucha: OFF</string>
+    <string name="auto_listen_short_on">Auto-escucha ON</string>
+    <string name="auto_listen_short_off">Auto-escucha OFF</string>
+    <string name="cd_toggle_auto_listen">Activar o silenciar reproducción automática de audios entrantes</string>
+    <string name="auto_listen_enabled_notice">🔊 Auto-escucha activada (altavoz automático en segundo plano)</string>
+    <string name="auto_listen_disabled_notice">🔇 Auto-escucha silenciada (toca los audios para escuchar)</string>
+    <string name="notif_quick_reply_action">Responder</string>
+    <string name="notif_quick_reply_hint">Responder por Mesh…</string>
+    <string name="notif_open_chat_ptt_action">Abrir Chat / PTT</string>
+    <string name="notif_open_ptt_action">Abrir PTT</string>
+    <string name="notif_reply_sent_confirm">✓ Enviado a %1$s: %2$s</string>
+    <string name="notif_reply_queued_confirm">🕒 En cola para %1$s: %2$s</string>
+    <string name="notif_playing_voice_status">🔊 Reproduciendo audio de %1$s…</string>
+    <string name="notif_reply_target_channel">CH-%1$d</string>
+    <string name="notif_reply_target_private">🔒 %1$s</string>
 </resources>

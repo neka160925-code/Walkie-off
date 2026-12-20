@@ -34,11 +34,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +101,7 @@ fun PttTransceiverDeck(
     activeReceiverName: String?,
     waveformSamples: List<Float>,
     useSpeakerphone: Boolean,
+    liveRadioAutoPlay: Boolean = true,
     volumeLevel: Float,
     audioPermissionGranted: Boolean,
     compactMode: Boolean,
@@ -111,6 +112,7 @@ fun PttTransceiverDeck(
     onPttReleased: () -> Unit,
     onRequestPermissions: () -> Unit,
     onToggleSpeakerphone: () -> Unit,
+    onToggleLiveRadioAutoPlay: () -> Unit = {},
     onVolumeChanged: (Float) -> Unit,
     onPeerSelectedForDm: (ConnectedPeer) -> Unit,
     onOpenPeersSheet: () -> Unit,
@@ -197,15 +199,13 @@ fun PttTransceiverDeck(
                         .height(if (compactMode) 18.dp else 24.dp)
                 )
 
-                if (!compactMode) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    AudioOutputControlRow(
-                        useSpeakerphone = useSpeakerphone,
-                        volumeLevel = volumeLevel,
-                        onToggleSpeakerphone = onToggleSpeakerphone,
-                        onVolumeChanged = onVolumeChanged
-                    )
-                }
+                Spacer(modifier = Modifier.height(if (compactMode) 4.dp else 6.dp))
+                AudioOutputControlRow(
+                    liveRadioAutoPlay = liveRadioAutoPlay,
+                    volumeLevel = volumeLevel,
+                    onToggleLiveRadioAutoPlay = onToggleLiveRadioAutoPlay,
+                    onVolumeChanged = onVolumeChanged
+                )
 
                 if (showCollapseControl) {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -707,46 +707,50 @@ fun LiveWaveformBar(
 
 @Composable
 fun AudioOutputControlRow(
-    useSpeakerphone: Boolean,
+    liveRadioAutoPlay: Boolean,
     volumeLevel: Float,
-    onToggleSpeakerphone: () -> Unit,
+    onToggleLiveRadioAutoPlay: () -> Unit,
     onVolumeChanged: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
-            onClick = onToggleSpeakerphone,
-            color = if (useSpeakerphone) NeonEmeraldContainer else CyberCyanContainer,
+            onClick = onToggleLiveRadioAutoPlay,
+            color = if (liveRadioAutoPlay) NeonEmeraldContainer else PitchSurfaceElevated,
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(
                 1.dp,
-                if (useSpeakerphone) NeonEmerald.copy(alpha = 0.55f) else CyberCyan.copy(alpha = 0.55f)
+                if (liveRadioAutoPlay) NeonEmerald.copy(alpha = 0.65f) else TacticalAmber.copy(alpha = 0.65f)
             ),
-            modifier = Modifier.testTag("speaker_toggle_button")
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("auto_listen_toggle_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = if (useSpeakerphone) Icons.Rounded.VolumeUp else Icons.Rounded.Headphones,
-                    contentDescription = stringResource(R.string.cd_toggle_speaker),
-                    tint = if (useSpeakerphone) NeonEmerald else CyberCyan,
+                    imageVector = if (liveRadioAutoPlay) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                    contentDescription = stringResource(R.string.cd_toggle_auto_listen),
+                    tint = if (liveRadioAutoPlay) NeonEmerald else TacticalAmber,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = if (useSpeakerphone) {
-                        stringResource(R.string.audio_speaker)
+                    text = if (liveRadioAutoPlay) {
+                        stringResource(R.string.auto_listen_short_on)
                     } else {
-                        stringResource(R.string.audio_earpiece)
+                        stringResource(R.string.auto_listen_short_off)
                     },
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (useSpeakerphone) NeonEmerald else CyberCyan
+                    color = if (liveRadioAutoPlay) NeonEmerald else TacticalAmber,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }

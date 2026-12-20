@@ -11,6 +11,8 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.example.model.ChatTarget
+import com.example.model.RadioUiState
 import com.google.android.gms.nearby.Nearby
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,17 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private data class ServiceNotificationSnapshot(
+    val channel: Int,
+    val peersCount: Int,
+    val enginesSummary: String,
+    val liveRadioAutoPlay: Boolean,
+    val replyTargetNodeId: String?,
+    val replyTargetCallsign: String?,
+    val activeReceiverName: String?,
+    val lastQuickReplyConfirmation: String?
+)
 
 class MeshRadioService : Service() {
 
@@ -40,15 +53,24 @@ class MeshRadioService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val controller = RadioRuntimeController.getInstance(applicationContext)
 
-        if (intent?.action == ACTION_STOP_RADIO) {
-            explicitStopRequested = true
-            notificationObserverJob?.cancel()
-            releaseWifiAndMulticastLocks()
-            controller.onServiceStoppedExplicitly()
-            releaseNearbyConnectionsClient()
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP_RADIO -> {
+                explicitStopRequested = true
+                notificationObserverJob?.cancel()
+                releaseWifiAndMulticastLocks()
+                controller.onServiceStoppedExplicitly()
+                releaseNearbyConnectionsClient()
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_REFRESH_NOTIFICATION -> {
+                if (!explicitStopRequested) {
+                    updateNotificationNow(controller)
+                }
+                return START_STICKY
+            }
         }
 
         explicitStopRequested = false
@@ -63,7 +85,7 @@ class MeshRadioService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // Keep the radio alive in the background even when the user swipes the app away from Recents.
+        // Keep the radio and background voice auto-playback alive even when swiped from Recents.
         if (!explicitStopRequested) {
             val controller = RadioRuntimeController.getInstance(applicationContext)
             updateNotificationNow(controller)
@@ -156,34 +178,39 @@ class MeshRadioService : Service() {
     }
 
     private fun startForegroundSafely(controller: RadioRuntimeController) {
-        val state = controller.uiState.value
-        val enginesSummary = buildEnginesSummary(
-            nearby = state.engineNearbyActive || true,
-            lan = state.engineLanNsdActive,
-            aware = state.engineWifiAwareActive,
-            autoTurbo = state.isAutoTurboScanning,
-            turboDirect = state.turboWifiDirectConnected
-        )
-        val notification = RadioNotificationHelper.buildPersistentServiceNotification(
-            context = this,
-            channelNumber = state.selectedChannel,
-            peersCount = state.connectedPeers.size,
-            enginesSummary = enginesSummary
-        )
+        val snapshot = buildSnapshot(controller.uiState.value, forceNearbyLabel = true)
+        val notification = buildNotificationFromSnapshot(snapshot)
 
-        runCatching {
+        val elevated = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
                     this,
                     RadioNotificationHelper.SERVICE_NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
             } else {
                 startForeground(RadioNotificationHelper.SERVICE_NOTIFICATION_ID, notification)
             }
-        }.onFailure { e ->
-            Log.w(TAG, "No se pudo elevar MeshRadioService a primer plano: ${e.message}")
+            true
+        }.getOrElse { e ->
+            Log.w(TAG, "Fallo FGS combinado mediaPlayback|connectedDevice: ${e.message}")
+            false
+        }
+
+        // Fallback to mediaPlayback alone if Android 14+ blocks connectedDevice before BT/Wi-Fi grants
+        if (!elevated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    RadioNotificationHelper.SERVICE_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            }.onFailure { e ->
+                Log.w(TAG, "No se pudo elevar MeshRadioService a primer plano: ${e.message}")
+            }
         }
     }
 
@@ -191,28 +218,11 @@ class MeshRadioService : Service() {
         notificationObserverJob?.cancel()
         notificationObserverJob = serviceScope.launch {
             controller.uiState
-                .map { state ->
-                    Triple(
-                        state.selectedChannel,
-                        state.connectedPeers.size,
-                        buildEnginesSummary(
-                            nearby = state.engineNearbyActive,
-                            lan = state.engineLanNsdActive,
-                            aware = state.engineWifiAwareActive,
-                            autoTurbo = state.isAutoTurboScanning,
-                            turboDirect = state.turboWifiDirectConnected
-                        )
-                    )
-                }
+                .map { state -> buildSnapshot(state, forceNearbyLabel = false) }
                 .distinctUntilChanged()
-                .collect { (channel, peersCount, engines) ->
+                .collect { snapshot ->
                     if (!explicitStopRequested) {
-                        val notification = RadioNotificationHelper.buildPersistentServiceNotification(
-                            context = this@MeshRadioService,
-                            channelNumber = channel,
-                            peersCount = peersCount,
-                            enginesSummary = engines
-                        )
+                        val notification = buildNotificationFromSnapshot(snapshot)
                         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         nm.notify(RadioNotificationHelper.SERVICE_NOTIFICATION_ID, notification)
                     }
@@ -221,24 +231,65 @@ class MeshRadioService : Service() {
     }
 
     private fun updateNotificationNow(controller: RadioRuntimeController) {
-        val state = controller.uiState.value
-        val notification = RadioNotificationHelper.buildPersistentServiceNotification(
-            context = this,
-            channelNumber = state.selectedChannel,
-            peersCount = state.connectedPeers.size,
-            enginesSummary = buildEnginesSummary(
-                nearby = state.engineNearbyActive,
-                lan = state.engineLanNsdActive,
-                aware = state.engineWifiAwareActive,
-                autoTurbo = state.isAutoTurboScanning,
-                turboDirect = state.turboWifiDirectConnected
-            )
+        val notification = buildNotificationFromSnapshot(
+            buildSnapshot(controller.uiState.value, forceNearbyLabel = false)
         )
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(RadioNotificationHelper.SERVICE_NOTIFICATION_ID, notification)
         }
     }
+
+    private fun buildSnapshot(
+        state: RadioUiState,
+        forceNearbyLabel: Boolean
+    ): ServiceNotificationSnapshot {
+        val (replyNodeId, replyCallsign) = resolveQuickReplyTarget(state)
+        return ServiceNotificationSnapshot(
+            channel = state.selectedChannel,
+            peersCount = state.connectedPeers.size,
+            enginesSummary = buildEnginesSummary(
+                nearby = state.engineNearbyActive || forceNearbyLabel,
+                lan = state.engineLanNsdActive,
+                aware = state.engineWifiAwareActive,
+                autoTurbo = state.isAutoTurboScanning,
+                turboDirect = state.turboWifiDirectConnected
+            ),
+            liveRadioAutoPlay = state.liveRadioAutoPlay,
+            replyTargetNodeId = replyNodeId,
+            replyTargetCallsign = replyCallsign,
+            activeReceiverName = state.activeReceiverName,
+            lastQuickReplyConfirmation = state.lastQuickReplyConfirmation
+        )
+    }
+
+    private fun resolveQuickReplyTarget(state: RadioUiState): Pair<String?, String?> {
+        return when (val target = state.activeChatTarget) {
+            is ChatTarget.PrivatePeer -> target.nodeId to target.callsign
+            is ChatTarget.ChannelBroadcast -> {
+                if (!state.lastPrivateReplyNodeId.isNullOrBlank() &&
+                    !state.lastPrivateReplyCallsign.isNullOrBlank()
+                ) {
+                    state.lastPrivateReplyNodeId to state.lastPrivateReplyCallsign
+                } else {
+                    null to null
+                }
+            }
+        }
+    }
+
+    private fun buildNotificationFromSnapshot(snapshot: ServiceNotificationSnapshot) =
+        RadioNotificationHelper.buildPersistentServiceNotification(
+            context = this,
+            channelNumber = snapshot.channel,
+            peersCount = snapshot.peersCount,
+            enginesSummary = snapshot.enginesSummary,
+            liveRadioAutoPlay = snapshot.liveRadioAutoPlay,
+            replyTargetNodeId = snapshot.replyTargetNodeId,
+            replyTargetCallsign = snapshot.replyTargetCallsign,
+            activeReceiverName = snapshot.activeReceiverName,
+            lastReplyConfirmation = snapshot.lastQuickReplyConfirmation
+        )
 
     private fun buildEnginesSummary(
         nearby: Boolean,
@@ -261,6 +312,7 @@ class MeshRadioService : Service() {
         private const val TAG = "MeshRadioService"
         const val ACTION_START_RADIO = "com.example.action.START_RADIO"
         const val ACTION_STOP_RADIO = "com.example.action.STOP_RADIO"
+        const val ACTION_REFRESH_NOTIFICATION = "com.example.action.REFRESH_NOTIFICATION"
 
         fun start(context: Context) {
             val intent = Intent(context, MeshRadioService::class.java).apply {
@@ -281,6 +333,38 @@ class MeshRadioService : Service() {
                 context.startService(intent)
             }.onFailure {
                 RadioRuntimeController.getInstance(context).onServiceStoppedExplicitly()
+            }
+        }
+
+        fun refreshNotification(context: Context) {
+            val controller = RadioRuntimeController.getInstance(context.applicationContext)
+            val state = controller.uiState.value
+            val (replyNodeId, replyCallsign) = when (val target = state.activeChatTarget) {
+                is ChatTarget.PrivatePeer -> target.nodeId to target.callsign
+                is ChatTarget.ChannelBroadcast -> state.lastPrivateReplyNodeId to state.lastPrivateReplyCallsign
+            }
+            val engines = buildList {
+                if (state.engineNearbyActive) add("Mesh BT")
+                if (state.engineLanNsdActive) add("Wi-Fi LAN")
+                if (state.engineWifiAwareActive) add("Wi-Fi Aware")
+                if (state.isAutoTurboScanning) add("Auto-Turbo")
+                else if (state.turboWifiDirectConnected) add("Wi-Fi Direct")
+            }.joinToString(" • ")
+
+            val notification = RadioNotificationHelper.buildPersistentServiceNotification(
+                context = context.applicationContext,
+                channelNumber = state.selectedChannel,
+                peersCount = state.connectedPeers.size,
+                enginesSummary = engines,
+                liveRadioAutoPlay = state.liveRadioAutoPlay,
+                replyTargetNodeId = replyNodeId,
+                replyTargetCallsign = replyCallsign,
+                activeReceiverName = state.activeReceiverName,
+                lastReplyConfirmation = state.lastQuickReplyConfirmation
+            )
+            runCatching {
+                val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(RadioNotificationHelper.SERVICE_NOTIFICATION_ID, notification)
             }
         }
     }

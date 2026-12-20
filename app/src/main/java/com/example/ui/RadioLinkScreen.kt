@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,6 +101,14 @@ fun RadioLinkScreen(
     var showPermissionsSheet by rememberSaveable { mutableStateOf(false) }
     var isRadioManuallyCollapsed by rememberSaveable { mutableStateOf(false) }
     var isChatInputFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.openPttRequestId) {
+        if (uiState.openPttRequestId > 0L) {
+            focusManager.clearFocus()
+            isChatInputFocused = false
+            isRadioManuallyCollapsed = false
+        }
+    }
 
     BackHandler(enabled = uiState.selectedTab == AppTab.RADAR_COMPASS) {
         viewModel.selectTab(AppTab.RADIO_CHAT)
@@ -386,6 +395,7 @@ fun RadioLinkScreen(
                                 activeReceiverName = uiState.activeReceiverName,
                                 waveformSamples = uiState.waveformSamples,
                                 useSpeakerphone = uiState.useSpeakerphone,
+                                liveRadioAutoPlay = uiState.liveRadioAutoPlay,
                                 volumeLevel = uiState.volumeLevel,
                                 audioPermissionGranted = uiState.permissionAudioGranted,
                                 compactMode = false,
@@ -393,6 +403,7 @@ fun RadioLinkScreen(
                                 onPttReleased = viewModel::onPttReleased,
                                 onRequestPermissions = launchOneTapPermissions,
                                 onToggleSpeakerphone = viewModel::toggleSpeakerphone,
+                                onToggleLiveRadioAutoPlay = viewModel::toggleLiveRadioAutoPlay,
                                 onVolumeChanged = viewModel::setVolumeLevel,
                                 onPeerSelectedForDm = viewModel::selectPeerForPrivateChat,
                                 onOpenPeersSheet = { showPeersSheet = true }
@@ -511,6 +522,7 @@ fun RadioLinkScreen(
                                 activeReceiverName = uiState.activeReceiverName,
                                 waveformSamples = uiState.waveformSamples,
                                 useSpeakerphone = uiState.useSpeakerphone,
+                                liveRadioAutoPlay = uiState.liveRadioAutoPlay,
                                 volumeLevel = uiState.volumeLevel,
                                 audioPermissionGranted = uiState.permissionAudioGranted,
                                 compactMode = isShortHeight,
@@ -529,6 +541,7 @@ fun RadioLinkScreen(
                                 onPttReleased = viewModel::onPttReleased,
                                 onRequestPermissions = launchOneTapPermissions,
                                 onToggleSpeakerphone = viewModel::toggleSpeakerphone,
+                                onToggleLiveRadioAutoPlay = viewModel::toggleLiveRadioAutoPlay,
                                 onVolumeChanged = viewModel::setVolumeLevel,
                                 onPeerSelectedForDm = viewModel::selectPeerForPrivateChat,
                                 onOpenPeersSheet = { showPeersSheet = true }

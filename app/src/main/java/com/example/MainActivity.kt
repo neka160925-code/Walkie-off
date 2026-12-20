@@ -39,10 +39,16 @@ class MainActivity : ComponentActivity() {
             .takeIf { it in 1..5 }
         val privateNodeId = intent.getStringExtra(RadioNotificationHelper.EXTRA_OPEN_PRIVATE_NODE_ID)
         val privateCallsign = intent.getStringExtra(RadioNotificationHelper.EXTRA_OPEN_PRIVATE_CALLSIGN)
+        val openPttView = intent.getBooleanExtra(RadioNotificationHelper.EXTRA_OPEN_PTT_VIEW, false)
 
-        if (channel != null || !privateNodeId.isNullOrBlank()) {
+        if (channel != null || !privateNodeId.isNullOrBlank() || openPttView) {
             RadioRuntimeController.getInstance(applicationContext)
-                .openFromNotification(channel, privateNodeId, privateCallsign)
+                .openFromNotification(
+                    channel = channel,
+                    privateNodeId = privateNodeId,
+                    privateCallsign = privateCallsign,
+                    openPttView = openPttView
+                )
         }
     }
 }

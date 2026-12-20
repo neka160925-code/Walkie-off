@@ -44,6 +44,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+data class QuickReplyResult(
+    val sentImmediately: Boolean,
+    val channel: Int,
+    val targetNodeId: String?,
+    val targetCallsign: String?,
+    val targetLabel: String,
+    val messageText: String
+)
+
 class RadioRuntimeController private constructor(private val appContext: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -140,6 +149,8 @@ class RadioRuntimeController private constructor(private val appContext: Context
                         } else {
                             state.activeChatTarget
                         },
+                        lastPrivateReplyNodeId = if (channelChanged) null else state.lastPrivateReplyNodeId,
+                        lastPrivateReplyCallsign = if (channelChanged) null else state.lastPrivateReplyCallsign,
                         selectedRadarPeerNodeId = if (channelChanged) null else state.selectedRadarPeerNodeId
                     )
                 }
@@ -425,7 +436,12 @@ class RadioRuntimeController private constructor(private val appContext: Context
         }
     }
 
-    fun openFromNotification(channel: Int?, privateNodeId: String?, privateCallsign: String?) {
+    fun openFromNotification(
+        channel: Int?,
+        privateNodeId: String?,
+        privateCallsign: String?,
+        openPttView: Boolean = false
+    ) {
         _uiState.update { state ->
             val target = if (!privateNodeId.isNullOrBlank() && !privateCallsign.isNullOrBlank()) {
                 ChatTarget.PrivatePeer(nodeId = privateNodeId, callsign = privateCallsign)
@@ -434,7 +450,8 @@ class RadioRuntimeController private constructor(private val appContext: Context
             }
             state.copy(
                 selectedTab = AppTab.RADIO_CHAT,
-                activeChatTarget = target
+                activeChatTarget = target,
+                openPttRequestId = if (openPttView) System.currentTimeMillis() else state.openPttRequestId
             )
         }
         if (channel != null && channel in 1..5 && channel != _uiState.value.selectedChannel) {
@@ -479,6 +496,7 @@ class RadioRuntimeController private constructor(private val appContext: Context
             }
         }
         radioStartedForChannel = null
+        audioEngine.stopPlayback(clearQueue = true)
         meshManager.stopRadio()
         sensorLocationEngine.stopGpsSatelliteUpdates()
         stopIncomingBeacon()
@@ -795,7 +813,20 @@ class RadioRuntimeController private constructor(private val appContext: Context
     }
 
     fun setLiveRadioAutoPlay(enabled: Boolean) {
+        if (!enabled) {
+            audioEngine.clearAutoPlayQueue()
+        }
+        _uiState.update { it.copy(liveRadioAutoPlay = enabled) }
         scope.launch { preferencesRepo.setLiveRadioAutoPlay(enabled) }
+        showTransientNotice(
+            appContext.getString(
+                if (enabled) R.string.auto_listen_enabled_notice else R.string.auto_listen_disabled_notice
+            )
+        )
+    }
+
+    fun toggleLiveRadioAutoPlay() {
+        setLiveRadioAutoPlay(!_uiState.value.liveRadioAutoPlay)
     }
 
     fun updateGitHubRepository(repo: String) {
@@ -961,7 +992,20 @@ class RadioRuntimeController private constructor(private val appContext: Context
     }
 
     fun selectChatTarget(target: ChatTarget) {
-        _uiState.update { it.copy(activeChatTarget = target) }
+        _uiState.update { state ->
+            when (target) {
+                is ChatTarget.ChannelBroadcast -> state.copy(
+                    activeChatTarget = target,
+                    lastPrivateReplyNodeId = null,
+                    lastPrivateReplyCallsign = null
+                )
+                is ChatTarget.PrivatePeer -> state.copy(
+                    activeChatTarget = target,
+                    lastPrivateReplyNodeId = target.nodeId,
+                    lastPrivateReplyCallsign = target.callsign
+                )
+            }
+        }
     }
 
     fun selectPeerForPrivateChat(peer: ConnectedPeer) {
@@ -970,7 +1014,9 @@ class RadioRuntimeController private constructor(private val appContext: Context
                 activeChatTarget = ChatTarget.PrivatePeer(
                     nodeId = peer.nodeId,
                     callsign = peer.callsign
-                )
+                ),
+                lastPrivateReplyNodeId = peer.nodeId,
+                lastPrivateReplyCallsign = peer.callsign
             )
         }
     }
@@ -1231,6 +1277,109 @@ class RadioRuntimeController private constructor(private val appContext: Context
         }
     }
 
+    /**
+     * Sends a text reply captured from a Notification RemoteInput directly in the background
+     * to either the active channel or the private chat peer without opening the app.
+     */
+    suspend fun sendQuickReplyFromNotification(
+        rawText: String,
+        channelOverride: Int? = null,
+        targetNodeId: String? = null,
+        targetCallsign: String? = null
+    ): QuickReplyResult {
+        val trimmed = rawText.trim()
+        if (!isInitialized) {
+            val nodeId = preferencesRepo.ensureNodeIdentity()
+            val prefs = preferencesRepo.readCurrentPreferences()
+            _uiState.update {
+                it.copy(
+                    localNodeId = nodeId,
+                    callsign = prefs.callsign,
+                    zoneLabel = prefs.zoneLabel,
+                    selectedChannel = prefs.selectedChannel,
+                    liveRadioAutoPlay = prefs.liveRadioAutoPlay
+                )
+            }
+            isInitialized = true
+        }
+
+        val state = _uiState.value
+        val effectiveChannel = (channelOverride?.takeIf { it in 1..5 }) ?: state.selectedChannel
+
+        val (resolvedTargetId, resolvedTargetName) = when {
+            !targetNodeId.isNullOrBlank() -> {
+                val resolvedName = targetCallsign?.takeIf { it.isNotBlank() }
+                    ?: state.connectedPeers.firstOrNull { it.nodeId == targetNodeId }?.callsign
+                    ?: targetNodeId
+                targetNodeId to resolvedName
+            }
+            else -> extractTarget(state.activeChatTarget)
+        }
+
+        val targetLabel = if (!resolvedTargetId.isNullOrBlank() && !resolvedTargetName.isNullOrBlank()) {
+            appContext.getString(R.string.notif_reply_target_private, resolvedTargetName)
+        } else {
+            appContext.getString(R.string.notif_reply_target_channel, effectiveChannel)
+        }
+
+        if (trimmed.isEmpty()) {
+            return QuickReplyResult(
+                sentImmediately = false,
+                channel = effectiveChannel,
+                targetNodeId = resolvedTargetId,
+                targetCallsign = resolvedTargetName,
+                targetLabel = targetLabel,
+                messageText = ""
+            )
+        }
+
+        val canSendNow = hasActiveLinkForTarget(resolvedTargetId, state.connectedPeers)
+        val message = RadioMessage(
+            messageId = UUID.randomUUID().toString(),
+            senderId = state.localNodeId,
+            senderName = state.callsign,
+            channel = effectiveChannel,
+            targetId = resolvedTargetId,
+            targetName = resolvedTargetName,
+            type = MessageType.TEXT,
+            text = trimmed,
+            timestamp = System.currentTimeMillis(),
+            hopCount = 0,
+            isFromMe = true,
+            deliveryStatus = if (canSendNow) DeliveryStatus.SENT else DeliveryStatus.PENDING
+        )
+
+        appendAndPersistMessage(message)
+        val transmitted = if (canSendNow) {
+            meshManager.sendTextMessage(message)
+        } else {
+            false
+        }
+
+        return QuickReplyResult(
+            sentImmediately = transmitted,
+            channel = effectiveChannel,
+            targetNodeId = resolvedTargetId,
+            targetCallsign = resolvedTargetName,
+            targetLabel = targetLabel,
+            messageText = trimmed
+        )
+    }
+
+    fun recordQuickReplyConfirmation(confirmationText: String) {
+        _uiState.update { it.copy(lastQuickReplyConfirmation = confirmationText) }
+        scope.launch {
+            delay(5_000L)
+            _uiState.update { state ->
+                if (state.lastQuickReplyConfirmation == confirmationText) {
+                    state.copy(lastQuickReplyConfirmation = null)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
     fun sendPhotoFromUri(sourceUri: Uri, tempCaptureFile: File? = null) {
         scope.launch {
             val messageId = UUID.randomUUID().toString()
@@ -1347,7 +1496,17 @@ class RadioRuntimeController private constructor(private val appContext: Context
     private fun handleIncomingMessage(message: RadioMessage, shouldAutoPlay: Boolean) {
         appendAndPersistMessage(message)
 
-        // Pop IMPORTANCE_HIGH heads-up notification whenever UI is closed/backgrounded
+        // Track last private sender so persistent notification RemoteInput can reply to the last 1-to-1 chat
+        if (message.isPrivate && !message.isFromMe && message.senderId.isNotBlank()) {
+            _uiState.update {
+                it.copy(
+                    lastPrivateReplyNodeId = message.senderId,
+                    lastPrivateReplyCallsign = message.senderName
+                )
+            }
+        }
+
+        // Pop IMPORTANCE_HIGH heads-up notification (with RemoteInput quick reply) whenever UI is backgrounded
         if (!isUiForeground) {
             RadioNotificationHelper.showIncomingMessageNotification(appContext, message)
         }
@@ -1361,21 +1520,31 @@ class RadioRuntimeController private constructor(private val appContext: Context
         when (message.type) {
             MessageType.VOICE -> {
                 if (shouldAutoPlay && liveAutoPlay && !_uiState.value.isTransmitting && message.audioFilePath != null) {
-                    _uiState.update {
-                        it.copy(
-                            activeReceiverName = message.senderName,
-                            connectionStatus = ConnectionStatus.RECEIVING
-                        )
-                    }
-                    audioEngine.playVoiceClip(
+                    // Sequential FIFO queue with PARTIAL_WAKE_LOCK & forced speakerphone, works even with screen locked
+                    audioEngine.enqueueAutoPlayVoiceClip(
                         messageId = message.messageId,
+                        senderName = message.senderName,
                         filePath = message.audioFilePath,
-                        isAutoPlay = true,
-                        onCompleted = { startVoiceExpirationTimerIfNeeded(message.messageId) }
-                    ) {
-                        _uiState.update { it.copy(activeReceiverName = null) }
-                    }
-                } else {
+                        onStarted = { senderName ->
+                            _uiState.update {
+                                it.copy(
+                                    activeReceiverName = senderName,
+                                    connectionStatus = ConnectionStatus.RECEIVING
+                                )
+                            }
+                        },
+                        onCompleted = { startVoiceExpirationTimerIfNeeded(message.messageId) },
+                        onFinished = {
+                            _uiState.update { state ->
+                                if (state.playingMessageId == null) {
+                                    state.copy(activeReceiverName = null)
+                                } else {
+                                    state
+                                }
+                            }
+                        }
+                    )
+                } else if (isUiForeground) {
                     audioEngine.playRxChirp()
                 }
             }

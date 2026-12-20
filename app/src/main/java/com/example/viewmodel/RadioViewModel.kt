@@ -54,6 +54,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiveRadioAutoPlay(enabled: Boolean) = controller.setLiveRadioAutoPlay(enabled)
 
+    fun toggleLiveRadioAutoPlay() = controller.toggleLiveRadioAutoPlay()
+
     fun updateGitHubRepository(repo: String) = controller.updateGitHubRepository(repo)
 
     fun checkForAppUpdate() = controller.checkForAppUpdate(silent = false)
